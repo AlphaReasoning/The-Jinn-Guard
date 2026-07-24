@@ -1,6 +1,12 @@
 # Jinn Guard Enterprise Policy Specification
 global_safety_ceiling: 95.0
 
+# SECURITY (JG-GAP-020): Require every caller to present a registered agent_id.
+# An anonymous caller that omits agent_id bypasses per-agent intent allowlists,
+# UID binding, sequence quotas, and per-agent Z3 invariants. This must be true
+# in any deployment where the shared HMAC key is known to more than one principal.
+deny_anonymous_agents: true
+
 # Enforcement scope (optional). Jinn Guard always governs its built-in test
 # sandbox. To govern real agent working directories host-wide, list absolute
 # path prefixes here. Base-system prefixes (/usr, /bin, /lib, /etc, /sbin,
@@ -28,5 +34,8 @@ agent_nodes:
     # Declarative Invariants mathematically verified via Z3 SMT-solving
     invariants:
       - "spending_ceiling_usd <= 150.00"
+      # Boolean literals (true/false) are supported: the checker normalises them
+      # to 1.0/0.0 before Z3 evaluation (JG-GAP-019 fix). This invariant asserts
+      # that network_isolation_enforced must equal 1.0 (true) for this agent.
       - "network_isolation_enforced == true"
       - "privilege_escalation_depth < 3"

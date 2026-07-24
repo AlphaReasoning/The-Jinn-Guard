@@ -790,28 +790,29 @@ pub mod aya_backend {
                     configure_allowed_exec_paths(map, policy, object.object_path)?;
                 }
                 let denied_paths = denied_paths_for_object(policy, object.object_path);
-                if !denied_paths.is_empty() {
-                    if let Some(map) = object.denied_dir_inodes.as_mut() {
-                        configure_denied_dir_inodes(
-                            map,
-                            denied_paths.iter().copied(),
-                            object.object_path,
-                        )?;
-                    }
-                    if let Some(map) = object.denied_files_in_dir.as_mut() {
-                        configure_denied_files_in_dir(
-                            map,
-                            denied_paths.iter().copied(),
-                            object.object_path,
-                        )?;
-                    }
-                    if let Some(map) = object.denied_basenames.as_mut() {
-                        configure_denied_basenames(
-                            map,
-                            denied_paths.iter().copied(),
-                            object.object_path,
-                        )?;
-                    }
+                // Always run these writers (even when denied_paths is empty) so a
+                // reload that REMOVES all denies prunes the stale in-kernel entries
+                // rather than leaving them enforced (#64 hot-reload correctness).
+                if let Some(map) = object.denied_dir_inodes.as_mut() {
+                    configure_denied_dir_inodes(
+                        map,
+                        denied_paths.iter().copied(),
+                        object.object_path,
+                    )?;
+                }
+                if let Some(map) = object.denied_files_in_dir.as_mut() {
+                    configure_denied_files_in_dir(
+                        map,
+                        denied_paths.iter().copied(),
+                        object.object_path,
+                    )?;
+                }
+                if let Some(map) = object.denied_basenames.as_mut() {
+                    configure_denied_basenames(
+                        map,
+                        denied_paths.iter().copied(),
+                        object.object_path,
+                    )?;
                 }
             }
             Ok(())
@@ -1184,11 +1185,69 @@ pub mod aya_backend {
         })
     }
 
+    /// Raw little-endian identity bytes of a Pod key. Jinn Guard's key structs are
+    /// `repr(C)` and zero-initialised on construction (no uninitialised padding),
+    /// so the byte image is a stable identity we can use for set membership.
+    fn pod_bytes<K: Copy>(k: &K) -> Vec<u8> {
+        // SAFETY: K is plain-old-data (aya::Pod) with a fixed size and no interior
+        // references, so reading its raw bytes is sound.
+        unsafe {
+            std::slice::from_raw_parts((k as *const K) as *const u8, std::mem::size_of::<K>())
+        }
+        .to_vec()
+    }
+
+    /// Remove every key currently in `map` that is not in `desired`. This makes
+    /// policy-map population idempotent across hot-reload: re-running
+    /// `configure_policy` must DROP entries removed from the new policy, not just
+    /// add new ones — otherwise a tightened policy leaves stale allow/deny keys
+    /// live in the kernel (the hot-reload split-brain, #64).
+    ///
+    /// Ordering is the caller's responsibility and depends on map polarity:
+    ///   • denylist  → insert new keys FIRST, then prune, so denies never gap
+    ///     (preserves the JG-ADV-2026-004 populate-then-attach guarantee).
+    ///   • allowlist → prune FIRST, then insert, so a reload never transiently
+    ///     over-permits a binary/host that the new policy still allows.
+    ///
+    /// A failed `remove` leaves a stale entry that over-restricts (fail-safe),
+    /// never one that opens; best-effort is therefore acceptable here.
+    fn prune_hash_map_keys<K, V>(map: &mut AyaHashMap<MapData, K, V>, desired: &[K])
+    where
+        K: aya::Pod + Copy,
+        V: aya::Pod,
+    {
+        let want: std::collections::HashSet<Vec<u8>> = desired.iter().map(pod_bytes).collect();
+        let existing: Vec<K> = map.keys().filter_map(Result::ok).collect();
+        for key in existing {
+            if !want.contains(&pod_bytes(&key)) {
+                let _ = map.remove(&key);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod hot_reload_tests {
+        use super::pod_bytes;
+
+        #[test]
+        fn pod_bytes_is_a_stable_identity() {
+            let a: u32 = 0x0102_0304;
+            let b: u32 = 0x0102_0304;
+            let c: u32 = 0x0405_0607;
+            // Equal values → equal bytes (set membership matches on identity)...
+            assert_eq!(pod_bytes(&a), pod_bytes(&b));
+            // ...distinct values → distinct bytes (prune keeps the right keys).
+            assert_ne!(pod_bytes(&a), pod_bytes(&c));
+            assert_eq!(pod_bytes(&a).len(), std::mem::size_of::<u32>());
+        }
+    }
+
     fn configure_ipv4_denylist(
         map: &mut AyaHashMap<MapData, u32, u8>,
         policy: &PolicyConfig,
         object_path: &str,
     ) -> Result<()> {
+        let mut desired = Vec::new();
         for entry in &policy.network_policy.denied_ips {
             let Some(key) = ipv4_policy_key(entry) else {
                 eprintln!(
@@ -1205,7 +1264,10 @@ pub mod aya_backend {
                     e
                 )
             })?;
+            desired.push(key);
         }
+        // Denylist: insert-first (above) THEN prune so denies never gap on reload.
+        prune_hash_map_keys(map, &desired);
         Ok(())
     }
 
@@ -1217,10 +1279,17 @@ pub mod aya_backend {
         policy: &PolicyConfig,
         object_path: &str,
     ) -> Result<()> {
-        for entry in &policy.network_policy.allowed_ips {
-            let Some(key) = ipv4_policy_key(entry) else {
-                continue;
-            };
+        let desired: Vec<(&String, u32)> = policy
+            .network_policy
+            .allowed_ips
+            .iter()
+            .filter_map(|entry| ipv4_policy_key(entry).map(|key| (entry, key)))
+            .collect();
+        let keys: Vec<u32> = desired.iter().map(|(_, key)| *key).collect();
+        // Allowlist: prune stale keys BEFORE inserting so a reload never
+        // transiently over-permits a host the new policy still allows.
+        prune_hash_map_keys(map, &keys);
+        for (entry, key) in desired {
             map.insert(key, 1, 0).map_err(|e| {
                 anyhow!(
                     "Failed to populate ipv4_allowlist entry '{}' in {}: {}",
@@ -1238,6 +1307,7 @@ pub mod aya_backend {
         policy: &PolicyConfig,
         object_path: &str,
     ) -> Result<()> {
+        let mut desired = Vec::new();
         for entry in &policy.network_policy.denied_ips {
             let Some(key) = ipv6_policy_key(entry) else {
                 continue;
@@ -1250,7 +1320,10 @@ pub mod aya_backend {
                     e
                 )
             })?;
+            desired.push(key);
         }
+        // Denylist: insert-first THEN prune so denies never gap on reload.
+        prune_hash_map_keys(map, &desired);
         Ok(())
     }
 
@@ -1259,10 +1332,16 @@ pub mod aya_backend {
         policy: &PolicyConfig,
         object_path: &str,
     ) -> Result<()> {
-        for entry in &policy.network_policy.allowed_ips {
-            let Some(key) = ipv6_policy_key(entry) else {
-                continue;
-            };
+        let desired: Vec<(&String, Ipv6Key)> = policy
+            .network_policy
+            .allowed_ips
+            .iter()
+            .filter_map(|entry| ipv6_policy_key(entry).map(|key| (entry, key)))
+            .collect();
+        let keys: Vec<Ipv6Key> = desired.iter().map(|(_, key)| *key).collect();
+        // Allowlist: prune-first so a reload never transiently over-permits.
+        prune_hash_map_keys(map, &keys);
+        for (entry, key) in desired {
             map.insert(key, 1, 0).map_err(|e| {
                 anyhow!(
                     "Failed to populate ipv6_allowlist entry '{}' in {}: {}",
@@ -1307,6 +1386,7 @@ pub mod aya_backend {
         _policy: &PolicyConfig,
         object_path: &str,
     ) -> Result<()> {
+        let mut desired = Vec::new();
         for path in ORCHESTRATOR_CONTROL_SOCKETS {
             let Some(key) = path_key_checked(path, "builtin unix denylist")? else {
                 continue;
@@ -1319,7 +1399,10 @@ pub mod aya_backend {
                     e
                 )
             })?;
+            desired.push(key);
         }
+        // Denylist: insert-first THEN prune so denies never gap on reload.
+        prune_hash_map_keys(map, &desired);
         Ok(())
     }
 
@@ -1333,17 +1416,18 @@ pub mod aya_backend {
         daemon_socket_path: &str,
         object_path: &str,
     ) -> Result<()> {
-        let entries = std::iter::once(daemon_socket_path).chain(
-            policy
-                .network_policy
-                .allowed_unix_sockets
-                .iter()
-                .map(String::as_str),
-        );
+        let entries = std::iter::once(daemon_socket_path.to_string())
+            .chain(policy.network_policy.allowed_unix_sockets.iter().cloned());
+        let mut inserts: Vec<(String, PathKey)> = Vec::new();
         for path in entries {
-            let Some(key) = path_key_checked(path, "unix socket allowlist")? else {
-                continue;
-            };
+            if let Some(key) = path_key_checked(&path, "unix socket allowlist")? {
+                inserts.push((path, key));
+            }
+        }
+        let keys: Vec<PathKey> = inserts.iter().map(|(_, key)| *key).collect();
+        // Allowlist: prune-first so a reload never transiently over-permits.
+        prune_hash_map_keys(map, &keys);
+        for (path, key) in inserts {
             map.insert(key, 1, 0).map_err(|e| {
                 anyhow!(
                     "Failed to populate unix_allowlist entry '{}' in {}: {}",
@@ -1361,36 +1445,35 @@ pub mod aya_backend {
         policy: &PolicyConfig,
         object_path: &str,
     ) -> Result<()> {
+        let mut inserts: Vec<(String, PathKey)> = Vec::new();
         for path in system_immunity::immune_exec_path_candidates() {
-            insert_allowed_exec_path(map, &path, object_path)?;
+            if let Some(key) = path_key_checked(&path, "allowed executable")? {
+                inserts.push((path, key));
+            }
         }
-
         for path in policy
             .agent_nodes
             .values()
             .flat_map(|node| node.allowed_executables.iter())
         {
-            insert_allowed_exec_path(map, path, object_path)?;
+            if let Some(key) = path_key_checked(path, "allowed executable")? {
+                inserts.push((path.clone(), key));
+            }
         }
-        Ok(())
-    }
-
-    fn insert_allowed_exec_path(
-        map: &mut AyaHashMap<MapData, PathKey, u8>,
-        path: &str,
-        object_path: &str,
-    ) -> Result<()> {
-        let Some(key) = path_key_checked(path, "allowed executable")? else {
-            return Ok(());
-        };
-        map.insert(key, 1, 0).map_err(|e| {
-            anyhow!(
-                "Failed to populate allowed_exec_paths entry '{}' in {}: {}",
-                path,
-                object_path,
-                e
-            )
-        })?;
+        let keys: Vec<PathKey> = inserts.iter().map(|(_, key)| *key).collect();
+        // Allowlist: prune stale exec paths BEFORE inserting so a tightened policy
+        // never leaves a removed binary briefly executable during reload.
+        prune_hash_map_keys(map, &keys);
+        for (path, key) in inserts {
+            map.insert(key, 1, 0).map_err(|e| {
+                anyhow!(
+                    "Failed to populate allowed_exec_paths entry '{}' in {}: {}",
+                    path,
+                    object_path,
+                    e
+                )
+            })?;
+        }
         Ok(())
     }
 
@@ -1402,6 +1485,7 @@ pub mod aya_backend {
     where
         I: IntoIterator<Item = &'a String>,
     {
+        let mut desired = Vec::new();
         for path in paths {
             let Some(key) = denied_dir_inode(path)? else {
                 continue;
@@ -1416,7 +1500,10 @@ pub mod aya_backend {
                     e
                 )
             })?;
+            desired.push(key);
         }
+        // Denylist: insert-first THEN prune so denies never gap on reload.
+        prune_hash_map_keys(map, &desired);
         Ok(())
     }
 
@@ -1428,6 +1515,7 @@ pub mod aya_backend {
     where
         I: IntoIterator<Item = &'a String>,
     {
+        let mut desired = Vec::new();
         for path in paths {
             if denied_entry_is_existing_dir(path) {
                 continue;
@@ -1451,7 +1539,10 @@ pub mod aya_backend {
                     e
                 )
             })?;
+            desired.push(key);
         }
+        // Denylist: insert-first THEN prune so denies never gap on reload.
+        prune_hash_map_keys(map, &desired);
         Ok(())
     }
 
@@ -1463,6 +1554,7 @@ pub mod aya_backend {
     where
         I: IntoIterator<Item = &'a String>,
     {
+        let mut desired = Vec::new();
         for path in paths {
             let Some(key) = denied_file_parent_key(path)? else {
                 continue;
@@ -1477,7 +1569,10 @@ pub mod aya_backend {
                     e
                 )
             })?;
+            desired.push(key);
         }
+        // Denylist: insert-first THEN prune so denies never gap on reload.
+        prune_hash_map_keys(map, &desired);
         Ok(())
     }
 

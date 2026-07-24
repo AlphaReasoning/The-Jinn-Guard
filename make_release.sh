@@ -9,44 +9,49 @@ echo "📦 [ARCHIVER] Initializing clean packaging environment..."
 rm -rf "$EXPORT_DIR" "$ARCHIVE_NAME"
 mkdir -p "$EXPORT_DIR"
 
-echo "🧹 [ARCHIVER] Cleaning Rust target files to minimize file size..."
+# ── Enterprise binary ─────────────────────────────────────────────────────────
+# FIX (JG-GAP-005): Build with --features enterprise so the release binary
+# includes kernel telemetry and fleet policy support. A default-features build
+# is a materially different product from the enterprise node installed in the
+# field and must not be shipped as the release artifact.
+echo "🔨 [BUILD] Compiling enterprise release binary..."
+cargo build --release --features enterprise
+mkdir -p "$EXPORT_DIR/dist"
+cp target/release/ts_cli "$EXPORT_DIR/dist/jinnguard"
+echo "✅  [BUILD] Binary written to $EXPORT_DIR/dist/jinnguard"
+
+echo "🧹 [ARCHIVER] Cleaning Rust target files to minimize archive size..."
 cargo clean
 
 echo "📂 [ARCHIVER] Collecting verified production source vectors..."
-# Copying core framework architecture layers
 cp -r ts_cli "$EXPORT_DIR/"
 cp -r ts_checker "$EXPORT_DIR/"
 cp -r jinnguard_py "$EXPORT_DIR/"
-
-# Copying workspace manifests and dynamic policy layers
 cp Cargo.toml "$EXPORT_DIR/"
 cp Cargo.lock "$EXPORT_DIR/"
+cp policy.yaml "$EXPORT_DIR/"
 cp jinnguard_policy.json "$EXPORT_DIR/"
-cp run_fabric_swarm.py "$EXPORT_DIR/"
+if [ -f "run_fabric_swarm.py" ]; then cp run_fabric_swarm.py "$EXPORT_DIR/"; fi
+if [ -d "deploy" ]; then cp -r deploy "$EXPORT_DIR/"; fi
+if [ -d "bpf" ]; then cp -r bpf "$EXPORT_DIR/"; fi
 
-# ── eBPF object ──────────────────────────────────────────────────────────────
-# Prefer a pre-built artifact downloaded from CI (dist/jinnguard_ebpf.o).
-# Fall back to building from source if clang/llvm are available.
-mkdir -p "$EXPORT_DIR/dist"
-if [ -f "dist/jinnguard_ebpf.o" ]; then
-    echo "✅  [eBPF] Using pre-built dist/jinnguard_ebpf.o"
-    cp dist/jinnguard_ebpf.o "$EXPORT_DIR/dist/jinnguard_ebpf.o"
-elif [ -f "bpf/jinnguard_ebpf.o" ]; then
-    echo "✅  [eBPF] Using locally compiled bpf/jinnguard_ebpf.o"
-    cp bpf/jinnguard_ebpf.o "$EXPORT_DIR/dist/jinnguard_ebpf.o"
+# ── eBPF objects ──────────────────────────────────────────────────────────────
+# Prefer pre-built CI artifacts from dist/. Fall back to building from source
+# if clang/llvm are available. All ten LSM+tracepoint objects are included.
+if [ -d "dist" ] && ls dist/*.o &>/dev/null 2>&1; then
+    echo "✅  [eBPF] Using pre-built objects from dist/"
+    cp dist/*.o "$EXPORT_DIR/dist/" 2>/dev/null || true
 elif command -v clang &>/dev/null && command -v make &>/dev/null; then
-    echo "🔨  [eBPF] Building from source (clang found)..."
+    echo "🔨  [eBPF] Building all BPF objects from source (clang found)..."
     make -C bpf
-    cp bpf/jinnguard_ebpf.o "$EXPORT_DIR/dist/jinnguard_ebpf.o"
+    cp bpf/lsm/*.o "$EXPORT_DIR/dist/" 2>/dev/null || true
+    cp bpf/*.o "$EXPORT_DIR/dist/" 2>/dev/null || true
 else
-    echo "⚠️   [eBPF] No pre-built object and clang not found — skipping eBPF object"
-    echo "            Install clang+llvm and run 'make -C bpf' to enable kernel telemetry."
+    echo "⚠️   [eBPF] No pre-built objects and clang not found — skipping eBPF objects"
+    echo "            Install clang+llvm and run 'make -C bpf' to enable kernel enforcement."
 fi
 
-# If there's an active main script or technical memo file, scoop it up
-if [ -f "make_release.sh" ]; then
-    cp make_release.sh "$EXPORT_DIR/"
-fi
+if [ -f "make_release.sh" ]; then cp make_release.sh "$EXPORT_DIR/"; fi
 
 echo "🗜️  [ARCHIVER] Compressing workspace into secure production zip..."
 zip -r "$ARCHIVE_NAME" "$EXPORT_DIR"
@@ -54,6 +59,6 @@ zip -r "$ARCHIVE_NAME" "$EXPORT_DIR"
 echo "🧹 [ARCHIVER] Cleaning up intermediate deployment directory..."
 rm -rf "$EXPORT_DIR"
 
-echo -e "\n🎯 [SUCCESS] Jinn Guard is packed and ready for submission!"
+echo -e "\n🎯 [SUCCESS] Jinn Guard enterprise release is packed and ready!"
 echo "📦 Archive File: ./$ARCHIVE_NAME"
 ls -lh "$ARCHIVE_NAME"

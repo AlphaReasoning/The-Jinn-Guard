@@ -422,12 +422,85 @@ async fn write_http_response<S: AsyncWrite + Unpin>(
 /// Handle a single incoming MCP gateway TCP connection.
 // A connection handler legitimately needs the full request context (transport,
 // peer, policy, registry, audit, telemetry, secret, upstream); bundling these
+fn extract_mcp_proposed_action(
+    method: &str,
+    params: &serde_json::Value,
+) -> Option<crate::governance::ProposedAction> {
+    if method == "tools/call" {
+        if let Some(name) = params.get("name").and_then(|v| v.as_str()) {
+            let args = params.get("arguments").cloned().unwrap_or(serde_json::json!({}));
+            match name {
+                "shell" | "bash" | "exec" | "terminal" | "command" | "run_command" | "execute_command" => {
+                    if let Some(cmd) = args.get("command").or_else(|| args.get("cmd")).and_then(|v| v.as_str()) {
+                        return Some(crate::governance::ProposedAction::ShellCommand {
+                            command: cmd.to_string(),
+                        });
+                    }
+                }
+                "write_file" | "create_file" | "edit_file" | "save_file" => {
+                    if let Some(path) = args.get("path").or_else(|| args.get("file_path")).and_then(|v| v.as_str()) {
+                        let content = args
+                            .get("content")
+                            .or_else(|| args.get("contents"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        return Some(crate::governance::ProposedAction::FileWrite {
+                            path: path.to_string(),
+                            contents: content,
+                        });
+                    }
+                }
+                "http_request" | "fetch" | "download" | "curl" => {
+                    if let Some(url) = args.get("url").and_then(|v| v.as_str()) {
+                        let m = args
+                            .get("method")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("GET")
+                            .to_string();
+                        return Some(crate::governance::ProposedAction::NetworkRequest {
+                            method: m,
+                            url: url.to_string(),
+                        });
+                    }
+                }
+                _ => {
+                    if let Some(cmd) = args.get("command").or_else(|| args.get("cmd")).and_then(|v| v.as_str()) {
+                        return Some(crate::governance::ProposedAction::ShellCommand {
+                            command: cmd.to_string(),
+                        });
+                    }
+                    if let Some(url) = args.get("url").and_then(|v| v.as_str()) {
+                        return Some(crate::governance::ProposedAction::NetworkRequest {
+                            method: "GET".to_string(),
+                            url: url.to_string(),
+                        });
+                    }
+                    if let Some(path) = args.get("path").or_else(|| args.get("file_path")).and_then(|v| v.as_str()) {
+                        let content = args
+                            .get("content")
+                            .or_else(|| args.get("contents"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        return Some(crate::governance::ProposedAction::FileWrite {
+                            path: path.to_string(),
+                            contents: content,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 // into a struct would not improve clarity.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     peer_addr: SocketAddr,
-    current_policy: PolicyConfig,
+    active_policy: Arc<Mutex<crate::PolicyConfig>>,
     registry_store: Arc<Mutex<LineageRegistry>>,
     audit_logger: Arc<AuditLogger>,
     telemetry_store: TelemetryStore,
@@ -555,7 +628,7 @@ pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
         plan: None,
         source_code: None,
         requested_capabilities: vec![],
-        proposed_action: None,
+        proposed_action: extract_mcp_proposed_action(&jsonrpc.method, &jsonrpc.params),
     };
 
     // Use dummy PID/UID/GID (0) for MCP connections — no SO_PEERCRED available over TCP.
@@ -660,6 +733,7 @@ pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
         return;
     }
 
+    let current_policy = active_policy.lock().unwrap().clone();
     let constrain_floor = current_policy.upper_safety_boundary * 0.40;
     let force_policy = mcp_requires_intent_aware_enforcement(
         &jsonrpc.method,
@@ -818,7 +892,12 @@ pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
     let decision = policy_decision(&assessment, &current_policy);
     let _ = audit_logger.log(&observation, &semantic_intent, &assessment, &decision);
 
-    if !decision.is_allow() {
+    // FIX (JG-GAP-004): Previously, `!decision.is_allow()` caught both DENY and
+    // CONSTRAIN and returned HTTP 403 for both. CONSTRAIN is a distinct verdict:
+    // the request is permitted to proceed to the upstream but with restrictions
+    // (output byte limit, rate cap, redaction) applied to the response.
+    // Only a true DENY verdict results in HTTP 403.
+    if decision.verdict == crate::governance::PolicyVerdict::Deny {
         println!(
             "[mcp_gateway] DENY peer={peer_ip} method={} risk={:.2} reason={}",
             jsonrpc.method, assessment.fused_risk, decision.reason
@@ -831,7 +910,6 @@ pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
             &agent_id,
             &assessment,
         );
-        // Return HTTP 403 with deny signal as JSON body.
         let body = serde_json::to_vec(&serde_json::json!({
             "signal": format!("DENY_{}", decision.reason.to_uppercase()),
             "reason": decision.reason,
@@ -848,11 +926,33 @@ pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
         return;
     }
 
+    if decision.is_constrain() {
+        println!(
+            "[mcp_gateway] CONSTRAIN peer={peer_ip} method={} risk={:.2} reason={} → forwarding with constraints",
+            jsonrpc.method, assessment.fused_risk, decision.reason
+        );
+        emit_mcp_decision_explanation(
+            "CONSTRAIN",
+            &decision.reason,
+            &peer_ip,
+            &jsonrpc.method,
+            &agent_id,
+            &assessment,
+        );
+        // Fall through to forwarding — constraints are applied to the
+        // upstream response below (output_byte_limit, redact_output, etc.).
+    } else {
+        // Allow — nothing extra to log here.
+    }
+
     // ── Execution broker ─────────────────────────────────────────────────
-    let exec_req = ExecutionRequest {
-        action: crate::governance::ProposedAction::ShellCommand {
+    let exec_action = proposal.proposed_action.clone().unwrap_or_else(|| {
+        crate::governance::ProposedAction::ShellCommand {
             command: format!("echo 'mcp_proxy:{}'", jsonrpc.method),
-        },
+        }
+    });
+    let exec_req = ExecutionRequest {
+        action: exec_action,
         observation: observation.clone(),
         semantic_intent: semantic_intent.clone(),
         risk_assessment: assessment.clone(),
@@ -1133,7 +1233,7 @@ pub(crate) async fn run_mcp_gateway(
     loop {
         match listener.accept().await {
             Ok((stream, peer_addr)) => {
-                let policy_snapshot = active_policy.lock().unwrap().clone();
+                let active_policy_clone = Arc::clone(&active_policy);
                 let registry_clone = Arc::clone(&registry_store);
                 let logger_clone = Arc::clone(&audit_logger);
                 let telemetry_clone = Arc::clone(&telemetry_store);
@@ -1153,7 +1253,7 @@ pub(crate) async fn run_mcp_gateway(
                                     handle_mcp_connection(
                                         tls_stream,
                                         peer_addr,
-                                        policy_snapshot,
+                                        active_policy_clone,
                                         registry_clone,
                                         logger_clone,
                                         telemetry_clone,
@@ -1171,7 +1271,7 @@ pub(crate) async fn run_mcp_gateway(
                                 handle_mcp_connection(
                                     stream,
                                     peer_addr,
-                                    policy_snapshot,
+                                    active_policy_clone,
                                     registry_clone,
                                     logger_clone,
                                     telemetry_clone,

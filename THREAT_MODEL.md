@@ -34,10 +34,13 @@ boundary, treating the agent as **untrusted**. There are two enforcement planes:
    it) connects over a local Unix-domain socket and submits HMAC-signed
    *proposals*. The daemon runs each proposal through a fixed gate chain
    (`main.rs`, STEP 1–16) and returns ALLOW/DENY with an auditable reason.
-2. **Kernel eBPF-LSM enforcement.** Five LSM hooks (`bprm_check_security`,
-   `socket_connect`, `socket_sendmsg`, `inode_create`, `inode_unlink`) make
-   synchronous allow/deny decisions in the kernel, independent of any cooperation
-   from the agent process.
+2. **Kernel eBPF enforcement.** Ten BPF programs are loaded:
+   - **Five LSM hooks** (`bprm_check_security`, `socket_connect`, `socket_sendmsg`,
+     `inode_create`, `inode_unlink`) make synchronous allow/deny decisions in the
+     kernel, independent of any cooperation from the agent process.
+   - **Five tracepoint programs** (`jg_execve`, `jg_openat`, `jg_cap_capable`,
+     `jg_file_open`, `jg_connect`) feed the ring-buffer telemetry pipeline that
+     the daemon uses for adaptive risk scoring.
 
 ### Trust boundaries
 
