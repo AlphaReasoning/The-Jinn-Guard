@@ -90,39 +90,32 @@ int BPF_PROG(jg_socket_sendmsg, struct socket *sock, struct msghdr *msg, int siz
     __u32 pid = pid_tgid >> 32;
     __u64 cookie = pid_tgid ^ bpf_ktime_get_ns();
 
-    struct jg_request *req = bpf_ringbuf_reserve(&requests, sizeof(*req), 0);
-    if (!req) {
-        // barrier_var prevents clang -O2 from lowering `cond ? -EPERM : 0` to
-        // `-(cond & 1)` (BPF_NEG), whose result the verifier cannot bound to
-        // [-4095, 0] at exit (JG-ADV-2026-004 pattern; matches socket_connect).
-        int deny = !audit_only;
-        barrier_var(deny);
-        if (deny) {
-            return -JG_EPERM;
-        }
-        return 0;
-    }
-    __builtin_memset(req, 0, sizeof(*req));
+    // FIX (JG-GAP-025): Evaluate the policy decision using stack-local address
+    // copies BEFORE reserving the ring buffer.  Previously the IP map lookups
+    // ran inside the reserved-buffer block, so a full buffer caused blanket EPERM
+    // for every UDP sendmsg in governed scope, including explicitly allowed ones.
+    // Telemetry is best-effort: if reserve fails, the event is dropped but the
+    // correct allow/deny decision is still applied.
 
-    req->cookie = cookie;
-    req->pid = pid;
-    req->ppid = jg_get_ppid();
-    req->type = REQ_SENDMSG;
-    req->source_program = JG_SRC_SOCKET_SENDMSG;
-    req->family = family;
     int denied = 0;
     int default_deny = jg_connect_default_deny_enabled(&runtime_controls);
+
+    // Stack-local destination storage (for telemetry population after decision).
+    union {
+        struct { __u32 addr; __u16 port; } v4;
+        struct { __u8 addr[16]; __u16 port; } v6;
+    } dest = {};
 
     switch (family) {
     case AF_INET: {
         struct sockaddr_in *sa = (struct sockaddr_in *)address;
-        bpf_core_read(&req->dest.v4.addr, sizeof(req->dest.v4.addr), &sa->sin_addr.s_addr);
-        bpf_core_read(&req->dest.v4.port, sizeof(req->dest.v4.port), &sa->sin_port);
-        __u8 *entry = bpf_map_lookup_elem(&ipv4_denylist, &req->dest.v4.addr);
+        bpf_core_read(&dest.v4.addr, sizeof(dest.v4.addr), &sa->sin_addr.s_addr);
+        bpf_core_read(&dest.v4.port, sizeof(dest.v4.port), &sa->sin_port);
+        __u8 *entry = bpf_map_lookup_elem(&ipv4_denylist, &dest.v4.addr);
         if (entry && *entry) {
             denied = 1;
-        } else if (default_deny && !jg_ipv4_is_loopback(req->dest.v4.addr)) {
-            __u8 *allow = bpf_map_lookup_elem(&ipv4_allowlist, &req->dest.v4.addr);
+        } else if (default_deny && !jg_ipv4_is_loopback(dest.v4.addr)) {
+            __u8 *allow = bpf_map_lookup_elem(&ipv4_allowlist, &dest.v4.addr);
             if (!(allow && *allow)) {
                 denied = 1;
             }
@@ -131,15 +124,15 @@ int BPF_PROG(jg_socket_sendmsg, struct socket *sock, struct msghdr *msg, int siz
     }
     case AF_INET6: {
         struct sockaddr_in6 *sa = (struct sockaddr_in6 *)address;
-        bpf_core_read(&req->dest.v6.addr, sizeof(req->dest.v6.addr), &sa->sin6_addr);
-        bpf_core_read(&req->dest.v6.port, sizeof(req->dest.v6.port), &sa->sin6_port);
-        
+        bpf_core_read(&dest.v6.addr, sizeof(dest.v6.addr), &sa->sin6_addr);
+        bpf_core_read(&dest.v6.port, sizeof(dest.v6.port), &sa->sin6_port);
+
         struct jg_ipv6_key key;
-        __builtin_memcpy(key.addr, req->dest.v6.addr, sizeof(key.addr));
+        __builtin_memcpy(key.addr, dest.v6.addr, sizeof(key.addr));
         __u8 *entry = bpf_map_lookup_elem(&ipv6_denylist, &key);
         if (entry && *entry) {
             denied = 1;
-        } else if (default_deny && !jg_ipv6_is_loopback(req->dest.v6.addr)) {
+        } else if (default_deny && !jg_ipv6_is_loopback(dest.v6.addr)) {
             __u8 *allow = bpf_map_lookup_elem(&ipv6_allowlist, &key);
             if (!(allow && *allow)) {
                 denied = 1;
@@ -148,11 +141,33 @@ int BPF_PROG(jg_socket_sendmsg, struct socket *sock, struct msghdr *msg, int siz
         break;
     }
     default:
-        bpf_ringbuf_discard(req, 0);
+        // Unknown address family — pass through ungoverned.
         return 0;
     }
 
-    bpf_ringbuf_submit(req, 0);
+    // Attempt to emit telemetry; silently drop on buffer-full.
+    struct jg_request *req = bpf_ringbuf_reserve(&requests, sizeof(*req), 0);
+    if (req) {
+        __builtin_memset(req, 0, sizeof(*req));
+        req->cookie = cookie;
+        req->pid = pid;
+        req->ppid = jg_get_ppid();
+        req->type = REQ_SENDMSG;
+        req->source_program = JG_SRC_SOCKET_SENDMSG;
+        req->family = family;
+        switch (family) {
+        case AF_INET:
+            req->dest.v4.addr = dest.v4.addr;
+            req->dest.v4.port = dest.v4.port;
+            break;
+        case AF_INET6:
+            __builtin_memcpy(req->dest.v6.addr, dest.v6.addr, sizeof(req->dest.v6.addr));
+            req->dest.v6.port = dest.v6.port;
+            break;
+        }
+        bpf_ringbuf_submit(req, 0);
+    }
+    // else: telemetry dropped; decision is unaffected.
 
     // barrier_var forces a real branch so each exit returns a verifier-boundable
     // literal. Without it clang -O2 lowers `denied ? -EPERM : 0` to an unbounded

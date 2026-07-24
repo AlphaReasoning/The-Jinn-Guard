@@ -135,8 +135,14 @@ impl<'a> PolicyEngine<'a> {
                 }
             };
 
-            let rhs_val: f64 = rhs_str
-                .trim()
+            // Normalize boolean literals (JG-GAP-019): "true" -> 1.0, "false" -> 0.0
+            // so policy invariants like "network_isolation_enforced == true" work correctly.
+            let rhs_normalized = match rhs_str.trim() {
+                "true" => "1.0",
+                "false" => "0.0",
+                other => other,
+            };
+            let rhs_val: f64 = rhs_normalized
                 .parse()
                 .map_err(|_| anyhow!("Cannot parse RHS literal '{}' in invariant", rhs_str))?;
 
@@ -334,5 +340,69 @@ mod tests {
         assert!(engine
             .verify_policy_invariants(&[], &HashMap::new())
             .is_ok());
+    }
+
+    // ── JG-GAP-019 regression: boolean literal support ──────────────────────
+
+    #[test]
+    fn boolean_true_literal_is_accepted_and_enforced() {
+        // "network_isolation_enforced == true" must parse without error
+        // and must pass when the variable is 1.0 (true).
+        let config = z3::Config::new();
+        let ctx = Context::new(&config);
+        let engine = PolicyEngine::new(&ctx);
+
+        let invariants = vec!["network_isolation_enforced == true".to_string()];
+        let context_vars: HashMap<String, f64> =
+            [("network_isolation_enforced".to_string(), 1.0)]
+                .into_iter()
+                .collect();
+
+        assert!(
+            engine
+                .verify_policy_invariants(&invariants, &context_vars)
+                .is_ok(),
+            "network_isolation_enforced == true should pass when var is 1.0"
+        );
+    }
+
+    #[test]
+    fn boolean_true_literal_fails_when_var_is_false() {
+        // "network_isolation_enforced == true" must FAIL when the variable is 0.0.
+        let config = z3::Config::new();
+        let ctx = Context::new(&config);
+        let engine = PolicyEngine::new(&ctx);
+
+        let invariants = vec!["network_isolation_enforced == true".to_string()];
+        let context_vars: HashMap<String, f64> =
+            [("network_isolation_enforced".to_string(), 0.0)]
+                .into_iter()
+                .collect();
+
+        assert!(
+            engine
+                .verify_policy_invariants(&invariants, &context_vars)
+                .is_err(),
+            "network_isolation_enforced == true should FAIL when var is 0.0 (false)"
+        );
+    }
+
+    #[test]
+    fn boolean_false_literal_is_accepted_and_enforced() {
+        // "flag == false" must pass when the variable is 0.0.
+        let config = z3::Config::new();
+        let ctx = Context::new(&config);
+        let engine = PolicyEngine::new(&ctx);
+
+        let invariants = vec!["flag == false".to_string()];
+        let context_vars: HashMap<String, f64> =
+            [("flag".to_string(), 0.0)].into_iter().collect();
+
+        assert!(
+            engine
+                .verify_policy_invariants(&invariants, &context_vars)
+                .is_ok(),
+            "flag == false should pass when var is 0.0"
+        );
     }
 }

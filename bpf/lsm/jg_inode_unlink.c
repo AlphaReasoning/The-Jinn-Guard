@@ -128,15 +128,15 @@ int BPF_PROG(jg_inode_unlink, struct inode *dir, struct dentry *dentry) {
         : 0;
     jg_read_dentry_path(dentry, resource_path, sizeof(resource_path));
 
+    // FIX (JG-GAP-025): Policy decision is pre-computed above.  A full ring
+    // buffer must not override it — telemetry is dropped, authorization is not.
     struct jg_request *req = bpf_ringbuf_reserve(&requests, sizeof(*req), 0);
     if (!req) {
-        // barrier_var forces a real branch so each exit returns a
-        // verifier-boundable constant (matches socket_connect/sendmsg; B1).
-        int deny = !audit_only;
+        // Telemetry dropped — honour the pre-computed decision.
+        int deny = !audit_only && decision != 0;
         barrier_var(deny);
-        if (deny) {
+        if (deny)
             return -JG_EPERM;
-        }
         return 0;
     }
     __builtin_memset(req, 0, sizeof(*req));

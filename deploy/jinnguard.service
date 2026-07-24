@@ -12,6 +12,17 @@ Environment=JINNGUARD_ENTERPRISE=1
 Environment=JINNGUARD_SECRET_FILE=/etc/jinnguard/secret
 Environment=JINNGUARD_HARDEN_CAPS=1
 
+# FIX (JG-GAP-003): Set JINNGUARD_GOVERN_CGROUP to restrict enforcement to the
+# agent's own cgroup subtree instead of the kernel-global default (scope=0).
+# Without this, every process on the system is in governed scope.
+# Set this to the cgroup2 path of the agent subtree — e.g.:
+#   /sys/fs/cgroup/system.slice/jinn-agent.service
+# or the unified path for a container:
+#   /sys/fs/cgroup/jinn-agent
+# IMPORTANT: The daemon must be restarted after changing this.
+# Uncomment the line below and set the correct path for your deployment:
+#Environment=JINNGUARD_GOVERN_CGROUP=/sys/fs/cgroup/system.slice/jinn-agent.service
+
 RuntimeDirectory=jinnguard
 RuntimeDirectoryMode=0750
 UMask=0007

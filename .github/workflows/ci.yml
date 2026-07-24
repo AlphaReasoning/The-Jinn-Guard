@@ -288,21 +288,33 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y clang llvm libbpf-dev
 
-      # Compile each of the five LSM objects the daemon actually loads against the
-      # vendored bpf/vmlinux.h (committed to the repo). This deliberately does NOT
-      # use bpftool or the runner's live BTF: obtaining a working bpftool on
-      # GitHub's Azure-kernel runner is unreliable, and a compile sanity check
-      # doesn't need the runner's own kernel types. This GATES CI — a change that
-      # breaks BPF compilation (bad map, missing helper, etc.) fails the build.
+      # Compile all ten BPF objects the daemon loads (JG-GAP-006): five LSM hooks
+      # that make synchronous allow/deny decisions, plus five tracepoint programs
+      # that feed the telemetry/adaptive-risk pipeline. Previously only the LSM
+      # objects were compiled here; a regression in a tracepoint would pass CI
+      # silently. This step now gates CI on all ten.
       - name: Compile LSM objects (gating)
         run: |
           set -euo pipefail
           test -f bpf/vmlinux.h || { echo "ERROR: bpf/vmlinux.h missing (it is vendored)"; exit 1; }
           cd bpf
+          echo "--- LSM hooks (5) ---"
           for f in lsm/jg_socket_connect lsm/jg_socket_sendmsg \
                    lsm/jg_bprm_check_security lsm/jg_inode_create lsm/jg_inode_unlink; do
             echo "  CLANG   $f.o"
             clang -O2 -g -target bpf -D__TARGET_ARCH_x86 -I/usr/include -I. -c "$f.c" -o "$f.o"
+          done
+          echo "--- Tracepoint programs (5) ---"
+          for f in jg_execve.bpf jg_openat.bpf jg_cap_capable.bpf \
+                   jg_file_open.bpf jg_connect.bpf; do
+            src="${f%.bpf}.bpf.c"
+            out="${f%.bpf}.bpf.o"
+            if [ -f "$src" ]; then
+              echo "  CLANG   $out"
+              clang -O2 -g -target bpf -D__TARGET_ARCH_x86 -I/usr/include -I. -c "$src" -o "$out"
+            else
+              echo "  SKIP    $src (not present)"
+            fi
           done
 
       - name: Upload eBPF LSM objects

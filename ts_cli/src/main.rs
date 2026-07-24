@@ -855,7 +855,7 @@ fn agent_uid_binding_allows(agent: &AgentNodePolicy, peer_uid: u32) -> bool {
     agent.allowed_peer_uids.is_empty() || agent.allowed_peer_uids.contains(&peer_uid)
 }
 
-fn execute_broker_action(action: &ProposedAction) -> serde_json::Value {
+async fn execute_broker_action(action: &ProposedAction) -> serde_json::Value {
     match action {
         ProposedAction::ShellCommand { command } => {
             match Command::new("/bin/sh").arg("-c").arg(command).output() {
@@ -883,13 +883,70 @@ fn execute_broker_action(action: &ProposedAction) -> serde_json::Value {
                 "error": err.to_string(),
             }),
         },
-        ProposedAction::NetworkRequest { method, url } => serde_json::json!({
-            "executed": false,
-            "method": method,
-            "url": url,
-            "error": "broker_network_request_execution_not_implemented",
-        }),
+        ProposedAction::NetworkRequest { method, url } => {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build();
+            match client {
+                Ok(c) => {
+                    let req = match method.to_uppercase().as_str() {
+                        "POST" => c.post(url),
+                        "PUT" => c.put(url),
+                        "DELETE" => c.delete(url),
+                        "HEAD" => c.head(url),
+                        _ => c.get(url),
+                    };
+                    match req.send().await {
+                        Ok(resp) => {
+                            let status = resp.status().as_u16();
+                            let text = resp.text().await.unwrap_or_default();
+                            serde_json::json!({
+                                "executed": true,
+                                "status": status,
+                                "method": method,
+                                "url": url,
+                                "body": text,
+                            })
+                        }
+                        Err(err) => serde_json::json!({
+                            "executed": false,
+                            "method": method,
+                            "url": url,
+                            "error": err.to_string(),
+                        }),
+                    }
+                }
+                Err(err) => serde_json::json!({
+                    "executed": false,
+                    "method": method,
+                    "url": url,
+                    "error": err.to_string(),
+                }),
+            }
+        }
     }
+}
+
+fn redact_output_string(s: &str) -> String {
+    let mut text = s.to_string();
+    let keywords = [
+        "ghp_",
+        "AKIA",
+        "sk-",
+        "-----BEGIN PRIVATE KEY-----",
+        "bearer ",
+    ];
+    for kw in keywords {
+        if let Some(pos) = text.find(kw) {
+            let end = text[pos..]
+                .find(|c: char| c.is_whitespace() || c == '"' || c == '\n' || c == '\'')
+                .map(|len| pos + len)
+                .unwrap_or(text.len());
+            let target = &text[pos..end];
+            text = text.replace(target, "[REDACTED_SECRET]");
+        }
+    }
+    text
 }
 
 fn parse_socket_mode(raw: &str) -> Result<u32> {
@@ -1893,7 +1950,7 @@ fn proposal_trips_canary<'a>(
 // ---------------------------------------------------------------------------
 
 struct ClientConnectionContext {
-    current_policy: PolicyConfig,
+    active_policy: Arc<Mutex<PolicyConfig>>,
     registry_store: Arc<Mutex<LineageRegistry>>,
     audit_logger: Arc<AuditLogger>,
     telemetry_store: TelemetryStore,
@@ -1908,7 +1965,7 @@ async fn handle_client_connection(
     ctx: ClientConnectionContext,
 ) {
     let ClientConnectionContext {
-        current_policy,
+        active_policy,
         registry_store,
         audit_logger,
         telemetry_store,
@@ -1942,6 +1999,9 @@ async fn handle_client_connection(
     }
 
     loop {
+        // Fetch fresh policy snapshot for this frame (JG-GAP-007 fix)
+        let current_policy = active_policy.lock().unwrap().clone();
+
         // STEP 1: Read 5-byte protocol header: [4-byte big-endian length][1-byte version].
         let mut header = [0u8; 5];
         match read_exact_with_timeout(&mut stream, &mut header, UDS_FRAME_READ_TIMEOUT).await {
@@ -2780,7 +2840,36 @@ async fn handle_client_connection(
             && execute_requested
             && proposal.proposed_action.is_some()
         {
-            Some(execute_broker_action(&execution_decision.action))
+            let mut res = execute_broker_action(&execution_decision.action).await;
+            if let Some(c) = decision.constraints.as_ref() {
+                if c.redact_output {
+                    if let Some(stdout) = res.get("stdout").and_then(|s| s.as_str()) {
+                        res["stdout"] = serde_json::Value::String(redact_output_string(stdout));
+                    }
+                    if let Some(body) = res.get("body").and_then(|s| s.as_str()) {
+                        res["body"] = serde_json::Value::String(redact_output_string(body));
+                    }
+                }
+                if let Some(limit) = c.output_byte_limit {
+                    if let Some(stdout) = res.get("stdout").and_then(|s| s.as_str()) {
+                        if stdout.len() > limit {
+                            res["stdout"] = serde_json::Value::String(format!(
+                                "{}...[TRUNCATED]",
+                                &stdout[..limit]
+                            ));
+                        }
+                    }
+                    if let Some(body) = res.get("body").and_then(|s| s.as_str()) {
+                        if body.len() > limit {
+                            res["body"] = serde_json::Value::String(format!(
+                                "{}...[TRUNCATED]",
+                                &body[..limit]
+                            ));
+                        }
+                    }
+                }
+            }
+            Some(res)
         } else {
             None
         };
@@ -2913,37 +3002,43 @@ fn verify_z3_policy_invariants(
         return Ok(());
     }
 
+    // SECURITY (JG-GAP-018): start from caller-supplied context_vars so operators
+    // can pass custom variables for their own invariants, but then unconditionally
+    // overwrite every daemon-authoritative variable with the daemon-computed value.
+    // Using .insert() (not .or_insert()) prevents a caller from pre-populating a
+    // reserved key (e.g. "fused_risk": 0.0) to suppress invariant enforcement.
     let mut context_vars = proposal.context_vars.clone();
-    context_vars
-        .entry("observed_risk".to_string())
-        .or_insert(assessment.observed_risk);
-    context_vars
-        .entry("semantic_risk".to_string())
-        .or_insert(assessment.semantic_risk);
-    context_vars
-        .entry("topology_risk".to_string())
-        .or_insert(assessment.topology_risk);
-    context_vars
-        .entry("fused_risk".to_string())
-        .or_insert(assessment.fused_risk);
-    context_vars
-        .entry("trust_score".to_string())
-        .or_insert(assessment.trust_score);
-    context_vars
-        .entry("privilege_tier".to_string())
-        .or_insert(agent_node.privilege_tier as f64);
-    context_vars
-        .entry("is_root".to_string())
-        .or_insert(if capability_profile.is_root { 1.0 } else { 0.0 });
+    // Remove any caller-supplied values for reserved daemon-authoritative keys
+    // before inserting the real computed values.
+    const RESERVED_VARS: &[&str] = &[
+        "observed_risk",
+        "semantic_risk",
+        "topology_risk",
+        "fused_risk",
+        "trust_score",
+        "privilege_tier",
+        "is_root",
+        "declared_risk",
+        "action_risk_score",
+    ];
+    for key in RESERVED_VARS {
+        context_vars.remove(*key);
+    }
+    context_vars.insert("observed_risk".to_string(), assessment.observed_risk);
+    context_vars.insert("semantic_risk".to_string(), assessment.semantic_risk);
+    context_vars.insert("topology_risk".to_string(), assessment.topology_risk);
+    context_vars.insert("fused_risk".to_string(), assessment.fused_risk);
+    context_vars.insert("trust_score".to_string(), assessment.trust_score);
+    context_vars.insert("privilege_tier".to_string(), agent_node.privilege_tier as f64);
+    context_vars.insert(
+        "is_root".to_string(),
+        if capability_profile.is_root { 1.0 } else { 0.0 },
+    );
     if let Some(declared) = assessment.declared_risk {
-        context_vars
-            .entry("declared_risk".to_string())
-            .or_insert(declared);
+        context_vars.insert("declared_risk".to_string(), declared);
     }
     if let Some(action_risk) = proposal.action_risk_score {
-        context_vars
-            .entry("action_risk_score".to_string())
-            .or_insert(action_risk);
+        context_vars.insert("action_risk_score".to_string(), action_risk);
     }
 
     let config = Z3Config::new();
@@ -2994,6 +3089,7 @@ fn start_lsm_verdict_loop(
     active_policy: Arc<Mutex<PolicyConfig>>,
     telemetry_store: TelemetryStore,
     socket_path: &str,
+    policy_epoch: Arc<std::sync::atomic::AtomicU64>,
 ) -> Result<()> {
     let enterprise_required = enterprise_kernel_telemetry_required();
     let safe_mode = jinnguard_safe_mode_enabled();
@@ -3033,9 +3129,21 @@ fn start_lsm_verdict_loop(
         capability_hardening::apply();
     }
 
+    // Owned copy so the verdict loop can re-run configure_policy on hot-reload,
+    // which needs the daemon socket path to keep the control socket allowlisted.
+    let socket_path_owned = socket_path.to_string();
     thread::Builder::new()
         .name("jinn-lsm-verdict-loop".to_string())
-        .spawn(move || run_lsm_verdict_loop(monitor, active_policy, telemetry_store, safe_mode))
+        .spawn(move || {
+            run_lsm_verdict_loop(
+                monitor,
+                active_policy,
+                telemetry_store,
+                safe_mode,
+                socket_path_owned,
+                policy_epoch,
+            )
+        })
         .map_err(|err| anyhow::anyhow!("failed to spawn LSM verdict loop: {err}"))?;
     println!("[eBPF LSM] Dedicated request/verdict loop started.");
     Ok(())
@@ -3046,6 +3154,7 @@ fn start_lsm_verdict_loop(
     _active_policy: Arc<Mutex<PolicyConfig>>,
     _telemetry_store: TelemetryStore,
     _socket_path: &str,
+    _policy_epoch: Arc<std::sync::atomic::AtomicU64>,
 ) -> Result<()> {
     if enterprise_kernel_telemetry_required() {
         return Err(anyhow::anyhow!(
@@ -3061,9 +3170,41 @@ fn run_lsm_verdict_loop(
     active_policy: Arc<Mutex<PolicyConfig>>,
     telemetry_store: TelemetryStore,
     safe_mode: bool,
+    socket_path: String,
+    policy_epoch: Arc<std::sync::atomic::AtomicU64>,
 ) {
+    use std::sync::atomic::Ordering;
     let path_cache = LsmPathResolutionCache::new();
+    // The startup snapshot was already pushed into the kernel maps before attach,
+    // at epoch 0; only a subsequent hot-reload (bumped epoch) needs a repopulate.
+    let mut applied_epoch = policy_epoch.load(Ordering::Acquire);
     loop {
+        // Hot-reload → kernel: if the active policy was swapped, repopulate the
+        // in-kernel maps so the kernel floor enforces the new policy instead of
+        // the startup snapshot (#64). Runs before the poll/idle-sleep so a reload
+        // reaches the kernel within one loop cycle even under zero governed traffic.
+        let current_epoch = policy_epoch.load(Ordering::Acquire);
+        if current_epoch != applied_epoch {
+            let snapshot = active_policy.lock().unwrap().clone();
+            match monitor.configure_policy(&snapshot, safe_mode, &socket_path) {
+                Ok(()) => {
+                    applied_epoch = current_epoch;
+                    eprintln!(
+                        "[eBPF LSM] hot-reload: in-kernel policy maps updated to epoch {current_epoch}"
+                    );
+                }
+                Err(err) => {
+                    // Leave applied_epoch unchanged so we retry next cycle. Partial
+                    // updates are fail-safe by construction (denylists insert-first,
+                    // allowlists prune-first), so the floor never opens on failure.
+                    eprintln!(
+                        "[eBPF LSM] hot-reload: failed to repopulate kernel policy maps; \
+                         kernel floor keeps enforcing the previous snapshot (fail-closed): {err}"
+                    );
+                }
+            }
+        }
+
         let requests = match monitor.poll_requests() {
             Ok(requests) => requests,
             Err(err) => {
@@ -4031,7 +4172,7 @@ agent_nodes:
         );
         let telemetry_store: TelemetryStore = Arc::new(Mutex::new(TelemetryStoreData::default()));
         let ctx = ClientConnectionContext {
-            current_policy: policy_with_node(node(vec![wrong_uid])),
+            active_policy: Arc::new(Mutex::new(policy_with_node(node(vec![wrong_uid])))),
             registry_store: Arc::new(Mutex::new(LineageRegistry::load_or_create(
                 lineage_path.to_str().unwrap(),
             ))),
@@ -4080,7 +4221,9 @@ agent_nodes:
         );
         let telemetry_store: TelemetryStore = Arc::new(Mutex::new(TelemetryStoreData::default()));
         let ctx = ClientConnectionContext {
-            current_policy: policy_with_node(node(vec![unsafe { libc::geteuid() as u32 }])),
+            active_policy: Arc::new(Mutex::new(policy_with_node(node(vec![unsafe {
+                libc::geteuid() as u32
+            }])))),
             registry_store: Arc::new(Mutex::new(LineageRegistry::load_or_create(
                 lineage_path.to_str().unwrap(),
             ))),
@@ -5479,6 +5622,11 @@ async fn run() -> Result<()> {
     initial_policy.allow_anonymous_override = args.allow_anonymous;
     ensure_control_socket_allowlist(&mut initial_policy, &args.socket_path);
     let active_policy = Arc::new(Mutex::new(initial_policy));
+    // Bumped on every hot-reload swap of `active_policy` (SIGHUP / remote / fleet).
+    // The kernel LSM verdict loop watches this and repopulates the in-kernel policy
+    // maps when it changes, so a policy reload reaches the kernel floor rather than
+    // leaving it enforcing the startup snapshot (#64 hot-reload split-brain).
+    let policy_epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
 
     // Shared state.
     let registry_store = Arc::new(Mutex::new(LineageRegistry::load_or_create(
@@ -5583,6 +5731,7 @@ async fn run() -> Result<()> {
         Arc::clone(&active_policy),
         Arc::clone(&telemetry_store),
         &args.socket_path,
+        Arc::clone(&policy_epoch),
     ) {
         // Fail-closed kernel-telemetry startup gets its own code so a supervisor
         // can distinguish "kernel LSM unavailable" from a generic crash.
@@ -5598,6 +5747,7 @@ async fn run() -> Result<()> {
     {
         let policy_file = args.policy_file.clone();
         let active_policy = Arc::clone(&active_policy);
+        let policy_epoch = Arc::clone(&policy_epoch);
         let allow_anonymous = args.allow_anonymous;
         let socket_path = args.socket_path.clone();
         tokio::spawn(async move {
@@ -5612,6 +5762,7 @@ async fn run() -> Result<()> {
                     Ok(mut new_policy) => {
                         ensure_control_socket_allowlist(&mut new_policy, &socket_path);
                         *active_policy.lock().unwrap() = new_policy;
+                        policy_epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
                         println!("[config] Policy reloaded.");
                     }
                     Err(err) => {
@@ -5627,6 +5778,7 @@ async fn run() -> Result<()> {
     // ── Optional: remote policy refresh ──────────────────────────────────
     if let Some(policy_url) = args.policy_server.clone() {
         let active_policy = Arc::clone(&active_policy);
+        let policy_epoch = Arc::clone(&policy_epoch);
         let refresh_secs = args.policy_refresh_secs;
         let allow_anonymous = args.allow_anonymous;
         let socket_path = args.socket_path.clone();
@@ -5667,6 +5819,10 @@ async fn run() -> Result<()> {
                                                     &socket_path,
                                                 );
                                                 *active_policy.lock().unwrap() = cfg;
+                                                policy_epoch.fetch_add(
+                                                    1,
+                                                    std::sync::atomic::Ordering::Release,
+                                                );
                                                 etag = new_etag;
                                                 println!(
                                                     "[policy-server] Policy refreshed from {}",
@@ -5709,6 +5865,7 @@ async fn run() -> Result<()> {
     #[cfg(feature = "fleet")]
     if let Some(fleet_url) = args.fleet_policy_url.clone() {
         let active_policy = Arc::clone(&active_policy);
+        let policy_epoch = Arc::clone(&policy_epoch);
         let refresh_secs = args.policy_refresh_secs;
         let allow_anonymous = args.allow_anonymous;
         // Verify with a dedicated fleet key if provided, else the admission secret.
@@ -5733,6 +5890,7 @@ async fn run() -> Result<()> {
                         {
                             ensure_control_socket_allowlist(&mut cfg, &socket_path);
                             *active_policy.lock().unwrap() = cfg;
+                            policy_epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
                             applied_version = bundle.version;
                             min_version = min_version.max(bundle.version);
                             println!(
@@ -5819,6 +5977,7 @@ async fn run() -> Result<()> {
                     Some(mut cfg) => {
                         ensure_control_socket_allowlist(&mut cfg, &socket_path);
                         *active_policy.lock().unwrap() = cfg;
+                        policy_epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
                         applied_version = bundle.version;
                         min_version = min_version.max(bundle.version);
                         if let Some(ref cp) = cache_path {
@@ -5916,7 +6075,7 @@ async fn run() -> Result<()> {
     loop {
         match listener.accept().await {
             Ok((stream, _addr)) => {
-                let policy_snapshot = active_policy.lock().unwrap().clone();
+                let policy_arc_clone = Arc::clone(&active_policy);
                 let registry_clone = Arc::clone(&registry_store);
                 let logger_clone = Arc::clone(&audit_logger);
                 let telemetry_clone = Arc::clone(&telemetry_store);
@@ -5926,7 +6085,7 @@ async fn run() -> Result<()> {
                 let semantic_clone = Arc::clone(&semantic_service);
                 tokio::spawn(async move {
                     let ctx = ClientConnectionContext {
-                        current_policy: policy_snapshot,
+                        active_policy: policy_arc_clone,
                         registry_store: registry_clone,
                         audit_logger: logger_clone,
                         telemetry_store: telemetry_clone,
