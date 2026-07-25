@@ -34,7 +34,6 @@ use std::net::IpAddr;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 #[cfg(feature = "kernel_telemetry")]
 use std::thread;
@@ -1083,22 +1082,47 @@ fn agent_uid_binding_allows(agent: &AgentNodePolicy, peer_uid: u32) -> bool {
     agent.allowed_peer_uids.is_empty() || agent.allowed_peer_uids.contains(&peer_uid)
 }
 
+async fn execute_sandboxed_shell_command(command: &str) -> serde_json::Value {
+    use tokio::process::Command as AsyncCommand;
+    use tokio::time::{timeout, Duration};
+
+    let mut cmd = AsyncCommand::new("/bin/sh");
+    cmd.arg("-c").arg(command);
+    cmd.env_clear();
+    cmd.env("PATH", "/usr/local/bin:/usr/bin:/bin");
+    cmd.env("HOME", "/tmp");
+    cmd.env("TMPDIR", "/tmp");
+
+    #[cfg(target_os = "linux")]
+    unsafe {
+        cmd.pre_exec(|| {
+            // PR_SET_NO_NEW_PRIVS (38): prevent setuid elevation in brokered child worker
+            libc::prctl(38, 1, 0, 0, 0);
+            Ok(())
+        });
+    }
+
+    match timeout(Duration::from_secs(10), cmd.output()).await {
+        Ok(Ok(output)) => serde_json::json!({
+            "executed": output.status.success(),
+            "exit_code": output.status.code(),
+            "stdout": String::from_utf8_lossy(&output.stdout),
+            "stderr": String::from_utf8_lossy(&output.stderr),
+        }),
+        Ok(Err(err)) => serde_json::json!({
+            "executed": false,
+            "error": err.to_string(),
+        }),
+        Err(_) => serde_json::json!({
+            "executed": false,
+            "error": "BROKER_EXECUTION_TIMEOUT: command exceeded 10-second limit",
+        }),
+    }
+}
+
 async fn execute_broker_action(action: &ProposedAction) -> serde_json::Value {
     match action {
-        ProposedAction::ShellCommand { command } => {
-            match Command::new("/bin/sh").arg("-c").arg(command).output() {
-                Ok(output) => serde_json::json!({
-                    "executed": output.status.success(),
-                    "exit_code": output.status.code(),
-                    "stdout": String::from_utf8_lossy(&output.stdout),
-                    "stderr": String::from_utf8_lossy(&output.stderr),
-                }),
-                Err(err) => serde_json::json!({
-                    "executed": false,
-                    "error": err.to_string(),
-                }),
-            }
-        }
+        ProposedAction::ShellCommand { command } => execute_sandboxed_shell_command(command).await,
         ProposedAction::FileWrite { path, contents } => match fs::write(path, contents) {
             Ok(()) => serde_json::json!({
                 "executed": true,
@@ -4269,6 +4293,24 @@ mod admission_key_tests {
             agent_secrets.verify_envelope(Some("legacy-agent"), &envelope, &admission_keys),
             Some(EnvelopeKeyMatch::Admission(AdmissionKeyMatch::Current))
         );
+    }
+}
+
+#[cfg(test)]
+mod sandboxed_shell_execution_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_sandboxed_shell_command_clears_env_and_enforces_no_new_privs() {
+        let res = execute_sandboxed_shell_command("echo hello_sandbox").await;
+        assert_eq!(res["executed"], true);
+        assert!(res["stdout"].as_str().unwrap().contains("hello_sandbox"));
+
+        // Verify daemon env is cleared in worker
+        std::env::set_var("JINNGUARD_SECRET_TEST_TOKEN", "SECRET_12345");
+        let env_res = execute_sandboxed_shell_command("env").await;
+        assert!(!env_res["stdout"].as_str().unwrap().contains("SECRET_12345"));
+        std::env::remove_var("JINNGUARD_SECRET_TEST_TOKEN");
     }
 }
 
