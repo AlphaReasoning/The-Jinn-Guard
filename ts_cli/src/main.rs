@@ -23,8 +23,8 @@ use clap::Parser;
 use governance::{
     AgentLineage, AuditLogger, CapabilityProfile, ClientProposal, CombinedSemanticService,
     ConstraintSet, ExecutionBroker, ExecutionRequest, IntentClass, LineageRegistry,
-    ObservationRecord, PolicyDecision, ProposedAction, RiskAssessment, RootAiRemote,
-    SemanticAnalysisService, SemanticIntent,
+    ObservationRecord, PolicyDecision, PolicyGeneration, ProposedAction, RiskAssessment,
+    RootAiRemote, SemanticAnalysisService, SemanticIntent,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -293,8 +293,8 @@ pub struct RuntimePolicy {
     pub require_sandbox_namespace: bool,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct PolicyConfig {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyConfig {
     pub upper_safety_boundary: f64,
     pub minimum_trust_score: f64,
     pub agent_nodes: HashMap<String, AgentNodePolicy>,
@@ -2178,7 +2178,7 @@ fn proposal_trips_canary<'a>(
 // ---------------------------------------------------------------------------
 
 struct ClientConnectionContext {
-    active_policy: Arc<Mutex<PolicyConfig>>,
+    active_policy: Arc<Mutex<PolicyGeneration>>,
     registry_store: Arc<Mutex<LineageRegistry>>,
     audit_logger: Arc<AuditLogger>,
     telemetry_store: TelemetryStore,
@@ -2228,7 +2228,8 @@ async fn handle_client_connection(
 
     loop {
         // Fetch fresh policy snapshot for this frame (JG-GAP-007 fix)
-        let current_policy = active_policy.lock().unwrap().clone();
+        let current_policy_gen = active_policy.lock().unwrap().clone();
+        let current_policy = current_policy_gen.config;
 
         // STEP 1: Read 5-byte protocol header: [4-byte big-endian length][1-byte version].
         let mut header = [0u8; 5];
@@ -3317,7 +3318,7 @@ fn jinnguard_safe_mode_enabled() -> bool {
 
 #[cfg(feature = "kernel_telemetry")]
 fn start_lsm_verdict_loop(
-    active_policy: Arc<Mutex<PolicyConfig>>,
+    active_policy: Arc<Mutex<PolicyGeneration>>,
     telemetry_store: TelemetryStore,
     socket_path: &str,
     policy_epoch: Arc<std::sync::atomic::AtomicU64>,
@@ -3339,7 +3340,7 @@ fn start_lsm_verdict_loop(
         }
     };
 
-    let policy_snapshot = active_policy.lock().unwrap().clone();
+    let policy_snapshot = active_policy.lock().unwrap().config.clone();
     monitor
         .configure_policy(&policy_snapshot, safe_mode, socket_path)
         .map_err(|err| {
@@ -3382,7 +3383,7 @@ fn start_lsm_verdict_loop(
 
 #[cfg(not(feature = "kernel_telemetry"))]
 fn start_lsm_verdict_loop(
-    _active_policy: Arc<Mutex<PolicyConfig>>,
+    _active_policy: Arc<Mutex<PolicyGeneration>>,
     _telemetry_store: TelemetryStore,
     _socket_path: &str,
     _policy_epoch: Arc<std::sync::atomic::AtomicU64>,
@@ -3398,7 +3399,7 @@ fn start_lsm_verdict_loop(
 #[cfg(feature = "kernel_telemetry")]
 fn run_lsm_verdict_loop(
     mut monitor: ebpf_monitor::aya_backend::AyaLsmMonitor,
-    active_policy: Arc<Mutex<PolicyConfig>>,
+    active_policy: Arc<Mutex<PolicyGeneration>>,
     telemetry_store: TelemetryStore,
     safe_mode: bool,
     socket_path: String,
@@ -3416,7 +3417,7 @@ fn run_lsm_verdict_loop(
         // reaches the kernel within one loop cycle even under zero governed traffic.
         let current_epoch = policy_epoch.load(Ordering::Acquire);
         if current_epoch != applied_epoch {
-            let snapshot = active_policy.lock().unwrap().clone();
+            let snapshot = active_policy.lock().unwrap().config.clone();
             match monitor.configure_policy(&snapshot, safe_mode, &socket_path) {
                 Ok(()) => {
                     applied_epoch = current_epoch;
@@ -3452,7 +3453,7 @@ fn run_lsm_verdict_loop(
 
         for mut request in requests {
             path_cache.resolve_request(&mut request);
-            let policy_snapshot = active_policy.lock().unwrap().clone();
+            let policy_snapshot = active_policy.lock().unwrap().config.clone();
             let verdict = lsm_policy_verdict(&request, &policy_snapshot, safe_mode);
             let denied = matches!(verdict, Verdict::Deny);
             metrics::record_kernel_decision(denied);
@@ -4275,7 +4276,7 @@ mod admission_key_tests {
 mod agent_identity_binding_tests {
     use super::{
         agent_uid_binding_allows, handle_client_connection, parse_policy_content, AgentNodePolicy,
-        ClientConnectionContext, NetworkPolicy, PolicyConfig, ReplayGuard, RuntimePolicy,
+        ClientConnectionContext, NetworkPolicy, PolicyConfig, PolicyGeneration, ReplayGuard, RuntimePolicy,
         TelemetryStore, TelemetryStoreData, MAX_REPLAY_ENTRIES,
     };
     use crate::governance::{AuditLogger, CombinedSemanticService, LineageRegistry};
@@ -4399,7 +4400,10 @@ agent_nodes:
         );
         let telemetry_store: TelemetryStore = Arc::new(Mutex::new(TelemetryStoreData::default()));
         let ctx = ClientConnectionContext {
-            active_policy: Arc::new(Mutex::new(policy_with_node(node(vec![wrong_uid])))),
+            active_policy: Arc::new(Mutex::new(PolicyGeneration::new(
+                1,
+                policy_with_node(node(vec![wrong_uid])),
+            ))),
             registry_store: Arc::new(Mutex::new(LineageRegistry::load_or_create(
                 lineage_path.to_str().unwrap(),
             ))),
@@ -4448,9 +4452,10 @@ agent_nodes:
         );
         let telemetry_store: TelemetryStore = Arc::new(Mutex::new(TelemetryStoreData::default()));
         let ctx = ClientConnectionContext {
-            active_policy: Arc::new(Mutex::new(policy_with_node(node(vec![unsafe {
-                libc::geteuid() as u32
-            }])))),
+            active_policy: Arc::new(Mutex::new(PolicyGeneration::new(
+                1,
+                policy_with_node(node(vec![unsafe { libc::geteuid() as u32 }])),
+            ))),
             registry_store: Arc::new(Mutex::new(LineageRegistry::load_or_create(
                 lineage_path.to_str().unwrap(),
             ))),
@@ -5878,11 +5883,17 @@ async fn run() -> Result<()> {
     }
     let secret = Arc::new(admission_keys.current_secret().to_vec());
 
-    // Load initial policy.
+    // Load initial policy generation (JG-GAP-001 / JG-GAP-007).
     let mut initial_policy = load_policy_from_path(&args.policy_file);
     initial_policy.allow_anonymous_override = args.allow_anonymous;
     ensure_control_socket_allowlist(&mut initial_policy, &args.socket_path);
-    let active_policy = Arc::new(Mutex::new(initial_policy));
+    let initial_gen = PolicyGeneration::new(1, initial_policy);
+    eprintln!(
+        "[startup] PolicyGeneration activated id={} digest={}",
+        initial_gen.generation_id,
+        &initial_gen.digest[..12]
+    );
+    let active_policy = Arc::new(Mutex::new(initial_gen));
     // Bumped on every hot-reload swap of `active_policy` (SIGHUP / remote / fleet).
     // The kernel LSM verdict loop watches this and repopulates the in-kernel policy
     // maps when it changes, so a policy reload reaches the kernel floor rather than
@@ -6022,9 +6033,15 @@ async fn run() -> Result<()> {
                 match try_load_policy_from_path(&policy_file, allow_anonymous) {
                     Ok(mut new_policy) => {
                         ensure_control_socket_allowlist(&mut new_policy, &socket_path);
-                        *active_policy.lock().unwrap() = new_policy;
+                        let cur_id = active_policy.lock().unwrap().generation_id;
+                        let next_gen = PolicyGeneration::new(cur_id + 1, new_policy);
+                        *active_policy.lock().unwrap() = next_gen.clone();
                         policy_epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
-                        println!("[config] Policy reloaded.");
+                        println!(
+                            "[config] Policy reloaded (generation_id={} digest={}).",
+                            next_gen.generation_id,
+                            &next_gen.digest[..12]
+                        );
                     }
                     Err(err) => {
                         eprintln!(
@@ -6093,15 +6110,19 @@ async fn run() -> Result<()> {
                                                     &mut cfg,
                                                     &socket_path,
                                                 );
-                                                *active_policy.lock().unwrap() = cfg;
+                                                let cur_id = active_policy.lock().unwrap().generation_id;
+                                                let next_gen = PolicyGeneration::new(cur_id + 1, cfg);
+                                                *active_policy.lock().unwrap() = next_gen.clone();
                                                 policy_epoch.fetch_add(
                                                     1,
                                                     std::sync::atomic::Ordering::Release,
                                                 );
                                                 etag = new_etag;
                                                 println!(
-                                                    "[policy-server] Policy refreshed from {}",
-                                                    policy_url
+                                                    "[policy-server] Policy refreshed from {} (generation_id={} digest={})",
+                                                    policy_url,
+                                                    next_gen.generation_id,
+                                                    &next_gen.digest[..12]
                                                 );
                                             }
                                             Err(err) => {
@@ -6168,7 +6189,7 @@ async fn run() -> Result<()> {
             // Rollback floor: never accept a bundle older than this. Seeded from
             // the active policy and durable state, then ratcheted up as newer
             // bundles are applied.
-            let mut min_version: u64 = active_policy.lock().unwrap().fleet_policy_min_version;
+            let mut min_version: u64 = active_policy.lock().unwrap().config.fleet_policy_min_version;
             if let Some(durable_floor) = load_fleet_rollback_floor(&rollback_state_path) {
                 min_version = min_version.max(durable_floor);
             }
@@ -6190,7 +6211,9 @@ async fn run() -> Result<()> {
                                 );
                             } else {
                                 ensure_control_socket_allowlist(&mut cfg, &socket_path);
-                                *active_policy.lock().unwrap() = cfg;
+                                let cur_id = active_policy.lock().unwrap().generation_id;
+                                let next_gen = PolicyGeneration::new(cur_id + 1, cfg);
+                                *active_policy.lock().unwrap() = next_gen;
                                 policy_epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
                                 applied_version = bundle.version;
                                 min_version = candidate_floor;
@@ -6288,7 +6311,9 @@ async fn run() -> Result<()> {
                             continue;
                         }
                         ensure_control_socket_allowlist(&mut cfg, &socket_path);
-                        *active_policy.lock().unwrap() = cfg;
+                        let cur_id = active_policy.lock().unwrap().generation_id;
+                        let next_gen = PolicyGeneration::new(cur_id + 1, cfg);
+                        *active_policy.lock().unwrap() = next_gen;
                         policy_epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
                         applied_version = bundle.version;
                         min_version = candidate_floor;

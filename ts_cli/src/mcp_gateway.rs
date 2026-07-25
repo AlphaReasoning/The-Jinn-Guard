@@ -528,7 +528,7 @@ fn extract_mcp_proposed_action(
 pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     peer_addr: SocketAddr,
-    active_policy: Arc<Mutex<crate::PolicyConfig>>,
+    active_policy: Arc<Mutex<crate::governance::PolicyGeneration>>,
     registry_store: Arc<Mutex<LineageRegistry>>,
     audit_logger: Arc<AuditLogger>,
     telemetry_store: TelemetryStore,
@@ -784,7 +784,8 @@ pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
         return;
     }
 
-    let current_policy = active_policy.lock().unwrap().clone();
+    let current_policy_gen = active_policy.lock().unwrap().clone();
+    let current_policy = &current_policy_gen.config;
     let constrain_floor = current_policy.upper_safety_boundary * 0.40;
     let force_policy = mcp_requires_intent_aware_enforcement(
         &jsonrpc.method,
@@ -1248,7 +1249,7 @@ pub(crate) async fn run_mcp_gateway(
     listener: TcpListener,
     bind_addr: String,
     upstream: String,
-    active_policy: Arc<Mutex<crate::PolicyConfig>>,
+    active_policy: Arc<Mutex<crate::governance::PolicyGeneration>>,
     registry_store: Arc<Mutex<LineageRegistry>>,
     audit_logger: Arc<AuditLogger>,
     telemetry_store: TelemetryStore,
