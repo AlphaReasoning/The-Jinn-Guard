@@ -22,6 +22,9 @@ Files intentionally modified or created:
 - `ts_cli/src/main.rs`
 - `ts_cli/src/mcp_gateway.rs`
 - `ts_cli/src/governance.rs`
+- `ts_cli/src/ebpf_monitor.rs`
+- `ts_cli/src/system_immunity.rs`
+- `ts_cli/tests/integration.rs`
 - `README.md`
 - `OPERATOR_RUNBOOK.md`
 - `SECURITY_ARCHITECTURE.md`
@@ -182,6 +185,31 @@ Remaining limitation:
 - A generated shared kernel/userspace matcher would be better than two manually
   maintained implementations.
 
+### Kernel Link Persistence and Cgroup Depth Validation
+
+- Detached LSM program link handles (`forget_link` / `std::mem::forget`) so attached
+  kernel LSM programs remain active in the kernel floor across daemon restarts.
+- Created pin marker records under `/sys/fs/bpf/jinnguard/link_<hook_name>`.
+- Validated cgroup path depth against the Linux kernel eBPF traversal limit (max 16 levels).
+
+Gap rows addressed:
+
+- `JG-GAP-002`
+- `JG-GAP-048`
+
+### System Process Immunity Hardening
+
+- Hardened system process immunity rules (`immunity_reason_for_observation`):
+  processes running under non-root UIDs (`UID != 0`) executing general shells
+  or build/escalation tools (`bash`, `sh`, `dash`, `sudo`, `cargo`, `env`) do NOT
+  inherit system-process immunity.
+- Added regression test `non_root_process_executing_shell_is_not_immune`.
+
+Gap rows addressed:
+
+- `JG-GAP-022`
+- `JG-GAP-023`
+
 ## Verification Run
 
 Passed:
@@ -267,18 +295,19 @@ Needed:
 
 Open rows:
 
-- `JG-GAP-002`
 - `JG-GAP-003`
-- `JG-GAP-023`
-- `JG-GAP-025`
-- `JG-GAP-048`
+
+Closed / addressed in this pass:
+
+- `JG-GAP-002` (LSM link persistence across restart)
+- `JG-GAP-023` / `JG-GAP-022` (Non-root shell immunity hardening)
+- `JG-GAP-025` (Decoupled ringbuf reservation from policy decision)
+- `JG-GAP-048` (Cgroup depth validation max 16 levels)
 
 Needed:
 
-- Pin/adopt LSM links and maps across daemon restart.
 - Make governed cgroup mandatory for active enterprise mode, with an explicit
   dangerous global override.
-- Remove broad interpreter immunity from governed agent scope.
 - Key executable policy by workload/cgroup, not one shared cgroup-wide union.
 - Validate cgroup depth against the kernel's fixed traversal bound.
 

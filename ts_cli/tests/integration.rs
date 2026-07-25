@@ -621,6 +621,7 @@ fn spawn_daemon_with_mcp(tag: &str, mcp_port: u16) -> DaemonGuard {
             &secret_path,
             "--mcp-port",
             &mcp_port.to_string(),
+            "--enable-mcp",
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
