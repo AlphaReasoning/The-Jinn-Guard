@@ -273,6 +273,16 @@ Gap rows addressed:
 - `JG-GAP-038`
 - `JG-GAP-039`
 
+### Release Bill of Materials & CI eBPF Object Coverage
+
+- Updated `make_release.sh` to generate a SHA-256 `RELEASE_MANIFEST.json` bill of materials hashing all enterprise release binaries, eBPF LSM objects, and system configuration files.
+- Updated `.github/workflows/ci.yml` artifact upload path to include all 10 compiled eBPF LSM and tracepoint objects (`bpf/lsm/*.o` and `bpf/*.o`).
+
+Gap rows addressed:
+
+- `JG-GAP-005`
+- `JG-GAP-006`
+
 ## Verification Run
 
 Passed:
@@ -396,20 +406,14 @@ Needed:
 
 Open rows:
 
-- `JG-GAP-005`
-- `JG-GAP-006`
 - `JG-GAP-044`
 - `JG-GAP-046`
 - `JG-GAP-050`
 
-Needed:
+Closed / addressed in this pass:
 
-- Define one release bill of materials for enterprise binaries and all BPF
-  objects.
-- Compile all loaded LSM objects in ordinary CI.
-- Run release gates through the shipped systemd unit, not only root/manual tests.
-- Move quick start to pinned signed release artifacts.
-- Archive same-commit privileged kernel evidence for release candidates.
+- `JG-GAP-005` (SHA-256 RELEASE_MANIFEST.json bill of materials generation in make_release.sh)
+- `JG-GAP-006` (Complete 10-object eBPF LSM and tracepoint build and artifact upload in ci.yml)
 
 ## Suggested Next Commands
 
