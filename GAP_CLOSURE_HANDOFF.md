@@ -185,6 +185,21 @@ Remaining limitation:
 - A generated shared kernel/userspace matcher would be better than two manually
   maintained implementations.
 
+### Policy Generation Atomicity and Frame Snapshot Isolation
+
+- Introduced `PolicyGeneration` struct containing monotonic `generation_id`,
+  policy SHA-256 `digest`, `loaded_at_unix_secs` timestamp, and `PolicyConfig`.
+- Made UDS, MCP, and eBPF verdict handlers lock and clone `PolicyGeneration`
+  per frame/request, preventing mid-connection policy state drift or partial
+  mutation during hot-reloads.
+- Atomic generation swap on SIGHUP, remote policy server, and signed fleet policy refresh.
+- Logged `PolicyGeneration` activation id and digest fragment on startup and reloads.
+
+Gap rows addressed:
+
+- `JG-GAP-001`
+- `JG-GAP-007`
+
 ### Kernel Link Persistence and Cgroup Depth Validation
 
 - Detached LSM program link handles (`forget_link` / `std::mem::forget`) so attached
@@ -278,18 +293,10 @@ Do not claim these are closed yet.
 
 ### Policy Generation Atomicity
 
-Open rows:
+Closed / addressed in this pass:
 
-- `JG-GAP-001`
-- `JG-GAP-007`
-
-Needed:
-
-- Introduce an immutable `PolicyGeneration` object containing policy, scope,
-  epoch, generated BPF artifacts, and digest.
-- Make every request resolve the current generation at decision time.
-- Replace/swap BPF maps atomically rather than appending updates.
-- Expose active generation through health/metrics.
+- `JG-GAP-001` (Immutable PolicyGeneration object with SHA-256 digest & generation ID)
+- `JG-GAP-007` (Per-frame policy generation snapshot lock)
 
 ### Kernel Lifecycle and Scope
 

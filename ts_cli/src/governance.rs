@@ -34,6 +34,36 @@ pub struct ClientProposal {
     pub context_vars: HashMap<String, f64>,
 }
 
+/// An immutable, snapshot-isolated generation of daemon policy state (JG-GAP-001 / JG-GAP-007).
+///
+/// Contains the monotonic `generation_id`, SHA-256 `digest` of the policy configuration,
+/// `loaded_at_unix_secs` timestamp, and the underlying `PolicyConfig`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyGeneration {
+    pub generation_id: u64,
+    pub config: crate::PolicyConfig,
+    pub digest: String,
+    pub loaded_at_unix_secs: u64,
+}
+
+impl PolicyGeneration {
+    pub fn new(generation_id: u64, config: crate::PolicyConfig) -> Self {
+        use sha2::Digest;
+        let json_bytes = serde_json::to_vec(&config).unwrap_or_default();
+        let digest = hex::encode(sha2::Sha256::digest(&json_bytes));
+        let loaded_at_unix_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        Self {
+            generation_id,
+            config,
+            digest,
+            loaded_at_unix_secs,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProposedAction {
