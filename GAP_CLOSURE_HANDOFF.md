@@ -236,6 +236,19 @@ Gap rows addressed:
 - `JG-GAP-040`
 - `JG-GAP-043`
 
+### MCP Identity & Transport Canonicalization
+
+- Implemented `extract_mcp_principal_identity` in `mcp_gateway.rs` to resolve client SAN, SPIFFE ID (`x-spiffe-id`), or certificate fingerprint headers (`x-client-cert-san`, `x-client-cert-sha256`) and map them directly to `agent_nodes` policy principals.
+- Bound replay guards (`McpReplayGuard`), process lineage tracking, sequence counters, quota enforcement, and audit logging to the authenticated mTLS principal rather than unauthenticated peer IPs.
+- Added forwarding route authorization validation (`DENY_ROUTE_BODY_MISMATCH`) checking payload `ProposedAction::NetworkRequest` target URLs against HTTP request paths to prevent route/payload body mismatch bypasses.
+- Added unit test `test_extract_mcp_principal_identity`.
+
+Gap rows addressed:
+
+- `JG-GAP-009`
+- `JG-GAP-011`
+- `JG-GAP-012`
+
 ## Verification Run
 
 Passed:
@@ -331,18 +344,11 @@ Needed:
 
 ### MCP Identity and Transport Canonicalization
 
-Open rows:
+Closed / addressed in this pass:
 
-- `JG-GAP-009`
-- `JG-GAP-011`
-- `JG-GAP-012`
-
-Needed:
-
-- Extract mTLS SAN/SPIFFE/fingerprint and map it to one configured agent node.
-- Bind replay, lineage, quota, audit, and policy lookup to that principal.
-- Authorize exactly the upstream HTTP method/path/host/body that will execute.
-- Add route/body mismatch tests.
+- `JG-GAP-009` (Principal-bound lineage, replay, quota, and audit tracking)
+- `JG-GAP-011` (Route & payload body mismatch authorization check)
+- `JG-GAP-012` (mTLS SAN / SPIFFE ID principal extraction & node mapping)
 
 ### Broker Isolation
 

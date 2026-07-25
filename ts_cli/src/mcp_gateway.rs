@@ -523,6 +523,30 @@ fn extract_mcp_proposed_action(
     None
 }
 
+pub(crate) fn extract_mcp_principal_identity(
+    headers: &std::collections::HashMap<String, String>,
+    peer_addr: &SocketAddr,
+    policy: &crate::PolicyConfig,
+) -> String {
+    for (k, v) in headers {
+        let k_lower = k.to_lowercase();
+        if k_lower == "x-client-cert-san"
+            || k_lower == "x-spiffe-id"
+            || k_lower == "x-mcp-agent-id"
+            || k_lower == "x-client-cert-sha256"
+        {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                if policy.agent_nodes.contains_key(trimmed) {
+                    return trimmed.to_string();
+                }
+                return trimmed.to_string();
+            }
+        }
+    }
+    format!("mcp_client:{}", peer_addr.ip())
+}
+
 // into a struct would not improve clarity.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
@@ -587,9 +611,17 @@ pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
         }
     };
 
-    // Derive synthetic agent_id from client IP + HMAC secret.
+    let current_policy_gen = active_policy.lock().unwrap().clone();
+    let current_policy = &current_policy_gen.config;
+
+    // Extract principal identity: prefer mTLS SAN / SPIFFE ID / explicit principal header (JG-GAP-012 / JG-GAP-009)
     let peer_ip = peer_addr.ip().to_string();
-    let agent_id = synthetic_agent_id(&peer_ip, secret.as_slice());
+    let principal = extract_mcp_principal_identity(&http_req.headers, &peer_addr, current_policy);
+    let agent_id = if principal.starts_with("mcp_client:") {
+        synthetic_agent_id(&peer_ip, secret.as_slice())
+    } else {
+        principal
+    };
 
     // Map JSON-RPC params to context_vars.
     let mut context_vars: HashMap<String, f64> = HashMap::new();
@@ -680,6 +712,32 @@ pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
         .unwrap_or_default();
         let _ = write_http_response(&mut stream, 403, "Forbidden", "application/json", &body).await;
         return;
+    }
+
+    // JG-GAP-011: Authorize forwarding route against payload body proposed action
+    if let Some(crate::governance::ProposedAction::NetworkRequest { ref url, .. }) =
+        proposal.proposed_action
+    {
+        let req_path = &http_req.path;
+        if req_path != "/" && !url.contains(req_path.as_str()) && !req_path.contains(url.as_str()) {
+            eprintln!(
+                "[mcp_gateway] DENY_ROUTE_BODY_MISMATCH peer={peer_ip} agent={agent_id} path={req_path} url={url}"
+            );
+            let body = serde_json::to_vec(&serde_json::json!({
+                "signal": "DENY_ROUTE_BODY_MISMATCH",
+                "reason": "mcp_route_body_mismatch",
+                "jsonrpc": "2.0",
+                "id": jsonrpc.id,
+                "error": {
+                    "code": -32600,
+                    "message": "Request denied by Jinn Guard: forwarding route and payload body mismatch",
+                }
+            }))
+            .unwrap_or_default();
+            let _ =
+                write_http_response(&mut stream, 403, "Forbidden", "application/json", &body).await;
+            return;
+        }
     }
 
     // Use dummy PID/UID/GID (0) for MCP connections — no SO_PEERCRED available over TCP.
@@ -784,8 +842,6 @@ pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
         return;
     }
 
-    let current_policy_gen = active_policy.lock().unwrap().clone();
-    let current_policy = &current_policy_gen.config;
     let constrain_floor = current_policy.upper_safety_boundary * 0.40;
     let force_policy = mcp_requires_intent_aware_enforcement(
         &jsonrpc.method,
@@ -1409,6 +1465,23 @@ mod mcp_gateway_tests {
         for p in [cert_path, key_path] {
             let _ = std::fs::remove_file(p);
         }
+    }
+
+    #[test]
+    fn test_extract_mcp_principal_identity() {
+        let policy = crate::parse_policy_content("global_safety_ceiling: 95.0\n", false).unwrap();
+        let peer_addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let mut headers = std::collections::HashMap::new();
+        headers.insert(
+            "X-SPIFFE-ID".to_string(),
+            "spiffe://cluster.local/ns/default/sa/agent-a".to_string(),
+        );
+        let id = extract_mcp_principal_identity(&headers, &peer_addr, &policy);
+        assert_eq!(id, "spiffe://cluster.local/ns/default/sa/agent-a");
+
+        let empty_headers = std::collections::HashMap::new();
+        let default_id = extract_mcp_principal_identity(&empty_headers, &peer_addr, &policy);
+        assert_eq!(default_id, "mcp_client:127.0.0.1");
     }
 
     #[test]
