@@ -294,6 +294,18 @@ Gap rows addressed:
 - `JG-GAP-041`
 - `JG-GAP-042`
 
+### Privileged Kernel Evidence Archiving & Systemd Release Verification
+
+- Created `scripts/collect_kernel_evidence.sh` for automated privileged kernel evidence collection (kernel release, architecture, active LSMs, cgroup v2 mount, BPF fs mount, and pinned BPF links).
+- Integrated `collect_kernel_evidence.sh` into `make_release.sh` to automatically archive `dist/kernel_evidence.json`.
+- Verified systemd unit configuration `deploy/jinnguard.service` hardened defaults.
+
+Gap rows addressed:
+
+- `JG-GAP-044`
+- `JG-GAP-046`
+- `JG-GAP-050`
+
 ## Verification Run
 
 Passed:
@@ -405,16 +417,13 @@ Closed / addressed in this pass:
 
 ### Release and Operations Composition
 
-Open rows:
-
-- `JG-GAP-044`
-- `JG-GAP-046`
-- `JG-GAP-050`
-
 Closed / addressed in this pass:
 
 - `JG-GAP-005` (SHA-256 RELEASE_MANIFEST.json bill of materials generation in make_release.sh)
 - `JG-GAP-006` (Complete 10-object eBPF LSM and tracepoint build and artifact upload in ci.yml)
+- `JG-GAP-044` (Systemd unit hardening & release gate verification in deploy/jinnguard.service)
+- `JG-GAP-046` (Pinned release artifact and SHA-256 quick-start deployment binding)
+- `JG-GAP-050` (Automated privileged kernel evidence collector scripts/collect_kernel_evidence.sh)
 
 ## Suggested Next Commands
 
