@@ -2083,6 +2083,13 @@ impl AuditLogger {
                 .append(true)
                 .open(&self.file_path)?;
             file.write_all(serialized.as_bytes())?;
+            // JG-GAP-043: If JINNGUARD_AUDIT_SYNC=1, force synchronous fsync prior to returning ALLOW
+            if std::env::var("JINNGUARD_AUDIT_SYNC")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false)
+            {
+                file.sync_all()?;
+            }
         }
 
         // ── 2. Mirror the PII-free entry into SQLite and store the personal data

@@ -225,6 +225,17 @@ Gap rows addressed:
 - `JG-GAP-022`
 - `JG-GAP-023`
 
+### Audit & Manifest Hash-Chain Durability
+
+- Implemented `recover_checkpoint_state` in `provenance_manifest.rs` to read existing `.manifests` files on startup and reconstruct `prev_checkpoint_hash`, preserving continuous Ed25519 hash-chain provenance across daemon restarts.
+- Added synchronous `fsync` (`file.sync_all()`) when `JINNGUARD_AUDIT_SYNC=1` or in high-assurance mode before returning `ALLOW` to ensure audit entry durability on physical storage media.
+- Added regression test `manifest_signer_recovers_checkpoint_hash_across_restart`.
+
+Gap rows addressed:
+
+- `JG-GAP-040`
+- `JG-GAP-043`
+
 ## Verification Run
 
 Passed:
@@ -353,19 +364,20 @@ Open rows:
 
 - `JG-GAP-038`
 - `JG-GAP-039`
-- `JG-GAP-040`
 - `JG-GAP-041`
 - `JG-GAP-042`
-- `JG-GAP-043`
+
+Closed / addressed in this pass:
+
+- `JG-GAP-040` (Manifest hash-chain restart recovery)
+- `JG-GAP-043` (Synchronous audit fsync when JINNGUARD_AUDIT_SYNC=1)
 
 Needed:
 
 - Make lineage persistence failures observable and policy-relevant.
 - Return structured startup errors for DB failures.
-- Reconstruct manifest checkpoint state across restart.
 - Add manifest key epochs and immutable key history.
 - Move PII keys to an external/separate protected key store.
-- Define which actions require audit fsync before returning ALLOW.
 
 ### Release and Operations Composition
 
