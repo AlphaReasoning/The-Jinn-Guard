@@ -53,6 +53,31 @@ fi
 
 if [ -f "make_release.sh" ]; then cp make_release.sh "$EXPORT_DIR/"; fi
 
+# ── Release Bill of Materials (JG-GAP-005) ──────────────────────────────────
+echo "📋 [BOM] Generating Release Bill of Materials (RELEASE_MANIFEST.json)..."
+python3 -c "
+import os, hashlib, json, time
+
+dist_dir = '$EXPORT_DIR/dist'
+manifest = {
+    'schema': 'jinnguard/release-bom@1',
+    'timestamp_unix': int(time.time()),
+    'artifacts': {}
+}
+
+for root, _, files in os.walk(dist_dir):
+    for f in sorted(files):
+        p = os.path.join(root, f)
+        rel = os.path.relpath(p, dist_dir)
+        with open(p, 'rb') as fp:
+            h = hashlib.sha256(fp.read()).hexdigest()
+        manifest['artifacts'][rel] = f'sha256:{h}'
+
+with open(f'{dist_dir}/RELEASE_MANIFEST.json', 'w') as fp:
+    json.dump(manifest, fp, indent=2)
+"
+echo "✅  [BOM] Release Bill of Materials written to $EXPORT_DIR/dist/RELEASE_MANIFEST.json"
+
 echo "🗜️  [ARCHIVER] Compressing workspace into secure production zip..."
 zip -r "$ARCHIVE_NAME" "$EXPORT_DIR"
 
