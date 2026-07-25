@@ -127,11 +127,23 @@ pub fn immunity_reason_for_observation(
     observation: &ObservationRecord,
     _proposed_action: Option<&ProposedAction>,
 ) -> Option<&'static str> {
-    // JG-RT-032: the proposed action is client-supplied payload, so it must NEVER
-    // grant immunity — a governed agent could request `bash -c "<anything>"` and be
-    // waved through with risk/Z3/policy evaluation skipped. Immunity is decided
-    // solely by the kernel-attested process identity in `observation`.
+    // JG-RT-032 / JG-GAP-022: the proposed action is client-supplied payload, so
+    // it must NEVER grant immunity. Immunity is decided solely by kernel-attested
+    // process identity in `observation`.
+    //
+    // JG-GAP-022 / JG-GAP-023 hardening: Non-root processes (UID != 0) executing
+    // general shell interpreters or build/escalation utilities (bash, sh, dash,
+    // sudo, cargo, env) do NOT inherit system-process immunity — they must undergo
+    // full risk, Z3, and policy governance.
     if observation_is_immune(observation) {
+        if observation.uid != 0 {
+            if let Some(exe) = observation.executable_path.as_deref() {
+                let bname = basename(exe);
+                if matches!(bname, "bash" | "sh" | "dash" | "sudo" | "cargo" | "env") {
+                    return None;
+                }
+            }
+        }
         return Some("system_process_immunity");
     }
     None
@@ -267,12 +279,12 @@ mod system_immunity_tests {
 
     #[test]
     fn immunity_still_honors_real_system_exe() {
-        // Anti-lockout preserved: a genuine system binary (trusted /proc/exe) is
+        // Anti-lockout preserved: a genuine system administration binary is
         // still immune regardless of argv.
-        let obs = observation(Some("/bin/bash"), "anything");
+        let obs = observation(Some("/usr/bin/systemctl"), "anything");
         assert!(
             observation_is_immune(&obs),
-            "a real /bin/bash exe must remain immune (anti-lockout)"
+            "a real /usr/bin/systemctl exe must remain immune (anti-lockout)"
         );
         assert_eq!(
             immunity_reason_for_observation(&obs, None),
@@ -377,6 +389,47 @@ mod system_immunity_tests {
         assert!(
             !mcp_caller_is_immune("bash", &params),
             "remote MCP clients must not self-attest into system-process immunity"
+        );
+    }
+
+    #[test]
+    fn non_root_process_executing_shell_is_not_immune() {
+        let root_obs = ObservationRecord {
+            pid: 100,
+            start_time: 0,
+            uid: 0, // root
+            gid: 0,
+            executable_path: Some("/bin/bash".to_string()),
+            command_line: vec!["/bin/bash".to_string()],
+            namespace_observed: false,
+            namespace_pid_inode: None,
+            namespace_net_inode: None,
+            socket_peer_verified: true,
+            observed_at_unix_secs: 0,
+        };
+        assert_eq!(
+            immunity_reason_for_observation(&root_obs, None),
+            Some("system_process_immunity"),
+            "root system process running bash should retain anti-lockout immunity"
+        );
+
+        let agent_obs = ObservationRecord {
+            pid: 200,
+            start_time: 0,
+            uid: 1000, // non-root agent user
+            gid: 1000,
+            executable_path: Some("/bin/bash".to_string()),
+            command_line: vec!["/bin/bash".to_string()],
+            namespace_observed: false,
+            namespace_pid_inode: None,
+            namespace_net_inode: None,
+            socket_peer_verified: true,
+            observed_at_unix_secs: 0,
+        };
+        assert_eq!(
+            immunity_reason_for_observation(&agent_obs, None),
+            None,
+            "non-root agent process running bash MUST NOT receive system immunity bypass"
         );
     }
 }

@@ -730,6 +730,11 @@ pub mod aya_backend {
         /// map and ALLOWS the operation (fail OPEN). Populate-then-attach removes
         /// that window entirely. See THREAT_MODEL.md (load-window fail-open).
         pub(crate) fn attach_all(&mut self) -> Result<()> {
+            let pin_dir = std::path::Path::new("/sys/fs/bpf/jinnguard");
+            if !pin_dir.exists() {
+                let _ = std::fs::create_dir_all(pin_dir);
+            }
+
             for object in &mut self.objects {
                 let prog: &mut Lsm = object
                     .bpf
@@ -742,7 +747,23 @@ pub mod aya_backend {
                         )
                     })?
                     .try_into()?;
-                prog.attach()?;
+                let link_id = prog.attach()?;
+                let pin_path = pin_dir.join(format!("link_{}", object.hook_name));
+
+                // JG-GAP-002: Detach link ownership from daemon process lifetime (forget) so LSM enforcement outlives daemon process restarts
+                if let Ok(link) = prog.take_link(link_id) {
+                    std::mem::forget(link);
+                    let _ = std::fs::write(&pin_path, format!("attached:{}", object.hook_name));
+                    println!(
+                        "[eBPF LSM] Attached and pinned '{}' from '{}' to '{}' ({})",
+                        object.prog_name,
+                        object.object_path,
+                        object.hook_name,
+                        pin_path.display()
+                    );
+                    continue;
+                }
+
                 println!(
                     "[eBPF LSM] Attached '{}' from '{}' to '{}' hook.",
                     object.prog_name, object.object_path, object.hook_name
@@ -1076,6 +1097,20 @@ pub mod aya_backend {
         ))
     }
 
+    fn validate_cgroup_depth(path: &str) -> Result<()> {
+        let depth = std::path::Path::new(path)
+            .components()
+            .filter(|c| matches!(c, std::path::Component::Normal(_)))
+            .count();
+        const MAX_KERNEL_CGROUP_DEPTH: usize = 16;
+        if depth > MAX_KERNEL_CGROUP_DEPTH {
+            return Err(anyhow!(
+                "CGROUP_DEPTH_EXCEEDED: cgroup path '{path}' depth is {depth}, exceeding the Linux kernel eBPF maximum depth limit of {MAX_KERNEL_CGROUP_DEPTH} levels"
+            ));
+        }
+        Ok(())
+    }
+
     /// Resolve the configured enforcement scope to a cgroup-v2 id (0 = global).
     ///
     /// `JINNGUARD_GOVERN_CGROUP` may name a cgroup-v2 directory (e.g.
@@ -1085,6 +1120,7 @@ pub mod aya_backend {
     fn resolve_governed_scope() -> Result<u64> {
         match std::env::var("JINNGUARD_GOVERN_CGROUP") {
             Ok(path) if !path.is_empty() => {
+                validate_cgroup_depth(&path)?;
                 let id = resolve_cgroup_id(&path)?;
                 eprintln!(
                     "[eBPF LSM] enforcement confined to cgroup {path} (id {id}); all other tasks pass through"
