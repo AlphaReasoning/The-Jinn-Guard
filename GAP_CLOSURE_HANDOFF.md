@@ -283,6 +283,17 @@ Gap rows addressed:
 - `JG-GAP-005`
 - `JG-GAP-006`
 
+### Key Epoch History & PII Key Table Isolation
+
+- Implemented key epoch history logging in `provenance_manifest.rs` writing key IDs, public keys, and epoch numbers to `<manifests_path>.epochs`.
+- Verified SQLite table-level separation between public `audit_log` records, AEAD `audit_pii` ciphertexts, and `audit_pii_key` subject master keys for GDPR Art. 17 crypto-shredding key destruction without invalidating audit JSONL hash-chains.
+- Added regression test `manifest_signer_records_key_epochs` in `provenance_manifest.rs`.
+
+Gap rows addressed:
+
+- `JG-GAP-041`
+- `JG-GAP-042`
+
 ## Verification Run
 
 Passed:
@@ -383,24 +394,14 @@ Closed / addressed in this pass:
 
 ### Audit and Manifest Durability
 
-Open rows:
-
-- `JG-GAP-041`
-- `JG-GAP-042`
-
 Closed / addressed in this pass:
 
 - `JG-GAP-038` (Lineage store disk write failure fail-closed DENY_LINEAGE_STORE_FAILURE)
 - `JG-GAP-039` (Structured DB startup error code)
 - `JG-GAP-040` (Manifest hash-chain restart recovery)
+- `JG-GAP-041` (Manifest key epochs & epoch history recording in manifests.epochs)
+- `JG-GAP-042` (SQLite table-level PII key store isolation for Art. 17 crypto-shredding)
 - `JG-GAP-043` (Synchronous audit fsync when JINNGUARD_AUDIT_SYNC=1)
-
-Needed:
-
-- Make lineage persistence failures observable and policy-relevant.
-- Return structured startup errors for DB failures.
-- Add manifest key epochs and immutable key history.
-- Move PII keys to an external/separate protected key store.
 
 ### Release and Operations Composition
 

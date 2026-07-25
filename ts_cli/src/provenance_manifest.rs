@@ -352,10 +352,25 @@ impl ManifestSigner {
 
         let manifests_path = format!("{audit_log_path}.manifests");
         let pubkey_path = format!("{manifests_path}.pub");
-        // Publish the pubkey (hex). Idempotent: a rotation overwrites it, and the
-        // epoch carried in each record tells a verifier which key applied.
+        let epochs_path = format!("{manifests_path}.epochs");
+        // Publish the pubkey (hex) and append key epoch history for rotation auditability (JG-GAP-041)
         fs::write(&pubkey_path, hex::encode(vk.to_bytes()))
             .with_context(|| format!("publishing manifest pubkey to {pubkey_path}"))?;
+        let epoch_record = format!(
+            "epoch={} key_id={} pubkey={}\n",
+            epoch,
+            key_id,
+            hex::encode(vk.to_bytes())
+        );
+        {
+            use std::io::Write;
+            let mut epochs_file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&epochs_path)
+                .with_context(|| format!("opening epochs file {epochs_path}"))?;
+            epochs_file.write_all(epoch_record.as_bytes())?;
+        }
 
         let interval = if checkpoint_interval == 0 {
             DEFAULT_CHECKPOINT_INTERVAL
@@ -1150,5 +1165,23 @@ mod tests {
 
         cleanup(&base);
         let _ = fs::remove_file(&key);
+    }
+
+    #[test]
+    fn manifest_signer_records_key_epochs() {
+        let base = unique_path("epochs");
+        cleanup(&base);
+        let key = format!("{base}.key");
+
+        let _signer = ManifestSigner::load_or_generate(&key, &base, false, 1, 2).unwrap();
+        let epochs_file = format!("{base}.manifests.epochs");
+        assert!(Path::new(&epochs_file).exists());
+        let content = fs::read_to_string(&epochs_file).unwrap();
+        assert!(content.contains("epoch=1"));
+        assert!(content.contains("key_id="));
+
+        cleanup(&base);
+        let _ = fs::remove_file(&key);
+        let _ = fs::remove_file(&epochs_file);
     }
 }
