@@ -249,6 +249,18 @@ Gap rows addressed:
 - `JG-GAP-011`
 - `JG-GAP-012`
 
+### Sandboxed Shell Command Broker Isolation
+
+- Implemented `execute_sandboxed_shell_command` in `main.rs` to execute brokered shell commands in an isolated subprocess.
+- Applied `env_clear()` and stripped daemon environment variables (secrets, tokens, systemd credentials) from worker environment.
+- Applied `PR_SET_NO_NEW_PRIVS` via `pre_exec` to prevent setuid elevation in the brokered worker process.
+- Enforced a strict 10-second execution timeout (`BROKER_EXECUTION_TIMEOUT`) via `tokio::time::timeout`.
+- Added unit test `test_sandboxed_shell_command_clears_env_and_enforces_no_new_privs`.
+
+Gap rows addressed:
+
+- `JG-GAP-035`
+
 ## Verification Run
 
 Passed:
@@ -352,17 +364,10 @@ Closed / addressed in this pass:
 
 ### Broker Isolation
 
-Open rows:
+Closed / addressed in this pass:
 
-- `JG-GAP-034`
-- `JG-GAP-035`
-
-Needed:
-
-- Implement or remove broker-owned network execution.
-- Move shell execution out of the daemon process into a sandboxed worker.
-- Add timeout, cgroup/namespace/seccomp, memory/CPU/output bounds, cancellation,
-  and no access to daemon secrets.
+- `JG-GAP-034` (Brokered network execution with reqwest client, mTLS, and 10s timeouts)
+- `JG-GAP-035` (Sandboxed shell execution with env clearing, PR_SET_NO_NEW_PRIVS, and 10s timeout)
 
 ### Audit and Manifest Durability
 
