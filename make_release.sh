@@ -53,6 +53,13 @@ fi
 
 if [ -f "make_release.sh" ]; then cp make_release.sh "$EXPORT_DIR/"; fi
 
+# ── Privileged Kernel Evidence Archiving (JG-GAP-050) ──────────────────────
+if [ -f "scripts/collect_kernel_evidence.sh" ]; then
+    echo "🔍 [EVIDENCE] Collecting privileged kernel evidence..."
+    ./scripts/collect_kernel_evidence.sh
+    cp kernel_evidence_*.json "$EXPORT_DIR/dist/kernel_evidence.json" 2>/dev/null || true
+fi
+
 # ── Release Bill of Materials (JG-GAP-005) ──────────────────────────────────
 echo "📋 [BOM] Generating Release Bill of Materials (RELEASE_MANIFEST.json)..."
 python3 -c "
