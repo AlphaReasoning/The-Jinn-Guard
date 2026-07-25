@@ -1,0 +1,380 @@
+# Jinn Guard Gap Closure Handoff
+
+This handoff is for continuing the Jinn Guard hardening pass without relying on
+chat history. It records what changed, what was verified, and what remains open.
+
+## Source Context
+
+- Repo: `/home/alphareasoning/projects/topology-s`
+- Primary crate touched: `ts_cli`
+- External gap register:
+  `/home/alphareasoning/Desktop/NOTES-AND-OTHER/jinn-guard-deep-gap-register-2026-07-24.json`
+- External narrative register:
+  `/home/alphareasoning/Desktop/NOTES-AND-OTHER/jinn-guard-deep-gap-register-2026-07-24.md`
+- Review target in that register:
+  `9ee28e3bee4844915b167e568bce2000e075c487`
+- Register scope: 50 gaps, 17 P0, 26 P1, 7 P2.
+
+## Current Git State
+
+Files intentionally modified or created:
+
+- `ts_cli/src/main.rs`
+- `ts_cli/src/mcp_gateway.rs`
+- `ts_cli/src/governance.rs`
+- `README.md`
+- `OPERATOR_RUNBOOK.md`
+- `SECURITY_ARCHITECTURE.md`
+- `CHANGELOG.md`
+- `GAP_CLOSURE_HANDOFF.md`
+
+Pre-existing/unowned file still present and intentionally not touched:
+
+- `0b36c76d-824c-4cb7-867d-ce323813735f.jsonl`
+
+Before continuing, run:
+
+```bash
+git status --short
+git diff --stat
+```
+
+## Implemented Changes
+
+### Policy Loading and Validation
+
+- Added semantic pre-activation validation for YAML policies.
+- Rejects non-finite or out-of-range `global_safety_ceiling`.
+- Rejects duplicate or invalid `agent_nodes[].id`.
+- Validates invariant syntax enough to catch unsupported RHS values and unsafe
+  numeric bounds before activation.
+- Rejects governed scope prefixes that are not absolute or that overlap base
+  system paths.
+- Validates IP allow/deny entries as IPv4/IPv6 literals with optional ports or
+  bracketed IPv6 ports.
+- Rejects empty/control/NUL string entries in key policy fields.
+- Ensures failed policy loads do not mutate the active governed path scope.
+
+Gap rows partially addressed:
+
+- `JG-GAP-019`
+- `JG-GAP-008`
+- `JG-GAP-049`
+
+### Raw Remote Policy Server
+
+- `--policy-server` now requires `https://`.
+- Embedded URL credentials are rejected.
+- Non-`2xx` HTTP statuses are rejected before parsing response bodies.
+- `304 Not Modified` remains a no-op refresh.
+
+Remaining limitation:
+
+- Raw remote policy is still not signed or rollback-protected. Production should
+  prefer the fleet bundle path or remove raw policy from high-assurance builds.
+
+### Fleet Policy Path
+
+- `--fleet-policy-url` now requires `--fleet-secret-file`.
+- Fleet bundle verification cannot reuse the admission HMAC secret.
+- Fleet secret loading now reads the configured file directly and fails closed;
+  it does not fall back to environment/runtime admission secrets.
+- Highest accepted fleet version is persisted through
+  `--fleet-rollback-state`, defaulting to
+  `/var/lib/jinnguard/fleet-rollback-floor`.
+- Durable rollback floor is loaded on fleet startup and ratcheted forward before
+  applying newer cached or remote bundles.
+- Operator, README, architecture, and changelog docs now reflect the required
+  distinct fleet secret and durable rollback state.
+
+Gap rows partially addressed:
+
+- `JG-GAP-036`
+- `JG-GAP-037`
+
+Remaining limitation:
+
+- Fleet signing is still HMAC-based. The register asks for a distinct
+  asymmetric trust root and tenant/key binding.
+
+### MCP Gateway Exposure and Availability
+
+- MCP is now opt-in with `--enable-mcp`.
+- `--mcp-bind` defaults to `127.0.0.1`.
+- Non-loopback MCP bind addresses require all mTLS flags:
+  `--mcp-tls-cert`, `--mcp-tls-key`, and `--mcp-tls-ca`.
+- MCP startup binds the listener before spawning the gateway and exits fatally
+  on bind failure.
+- TLS handshakes have a deadline.
+- Concurrent MCP connections are capped by `JINNGUARD_MCP_MAX_CONNECTIONS`,
+  defaulting to `1024`.
+- The gateway receives the daemon's configured `CombinedSemanticService`
+  instead of constructing a separate local-only semantic service.
+- Operator docs now describe opt-in startup, loopback default bind, mTLS
+  requirement for non-loopback binds, listener fail-closed behavior, and
+  `JINNGUARD_MCP_MAX_CONNECTIONS`.
+
+Gap rows partially addressed:
+
+- `JG-GAP-004`
+- `JG-GAP-013`
+- `JG-GAP-014`
+
+Remaining limitations:
+
+- MCP does not yet map certificate SAN/SPIFFE/fingerprint to `agent_nodes`.
+- MCP still uses synthetic peer-IP identity when no stronger identity exists.
+- MCP does not yet expose a full readiness/health state.
+
+### MCP Canonical Action Mediation
+
+- `tools/call` and dangerous/protected MCP methods must compile into a
+  canonical `ProposedAction`.
+- Unparseable side-effecting MCP calls fail closed with
+  `DENY_UNPARSEABLE_ACTION`.
+- Shell-like tool calls are converted into `ProposedAction::ShellCommand`.
+- Non-side-effecting methods use an empty broker no-op rather than a fake
+  `echo mcp_proxy:<method>` shell command.
+
+Gap rows partially addressed:
+
+- `JG-GAP-010`
+- `JG-GAP-011`
+
+Remaining limitations:
+
+- Authorization still does not fully canonicalize or fix the forwarded HTTP
+  route, method, and `Host` header.
+- More MCP tool schemas need explicit compilers before broad upstream use.
+
+### Semantic Scoring
+
+- Local heuristic scoring now inspects concrete `ProposedAction` values:
+  shell commands, file writes, and network requests.
+- RootAI local and remote request payloads now include:
+  `requested_capabilities` and `proposed_action`.
+- Configured scorer failures or low-confidence responses now enter a degraded
+  fallback with risk raised to at least `85.0`, confidence capped at `0.50`, and
+  a `rootai_degraded_fallback` signal.
+
+Gap rows partially addressed:
+
+- `JG-GAP-015`
+- `JG-GAP-016`
+
+Remaining limitations:
+
+- Local RootAI UDS mode still needs peer credential/socket ownership checks.
+- Semantic input still should include a fuller observed identity and enforcement
+  target object.
+
+### Network Policy Mirror
+
+- Userspace network policy mirror now uses exact resource or parsed-IP matching
+  instead of string-prefix matching.
+
+Gap row partially addressed:
+
+- `JG-GAP-049`
+
+Remaining limitation:
+
+- A generated shared kernel/userspace matcher would be better than two manually
+  maintained implementations.
+
+## Verification Run
+
+Passed:
+
+```bash
+cargo fmt -p ts_cli --check
+cargo test -p ts_cli --bin ts_cli governed_scope_tests -- --test-threads=1
+cargo test -q -p ts_cli --bin ts_cli mcp_gateway_tests
+cargo test -q -p ts_cli --bin ts_cli governance::tests::rootai_remote_low_confidence_falls_back_to_degraded_heuristic
+cargo test -q -p ts_cli --bin ts_cli governance::tests::local_heuristic_inspects_concrete_proposed_action
+cargo test -q -p ts_cli --bin ts_cli --features kernel_telemetry kernel_network_policy_mirror_tests
+cargo test -q -p ts_cli --bin ts_cli --features fleet fleet
+```
+
+Known validation caveat:
+
+```bash
+cargo fmt --check
+```
+
+fails on pre-existing formatting in `ts_checker/src/lib.rs`. The narrower
+`ts_cli` format check passes, and this pass intentionally did not reformat
+unrelated `ts_checker` code.
+
+## Semantic Parser Use
+
+The named Codex skill `polyglot-semantic-code-parser` supports Python and the
+JavaScript/TypeScript family directly. Because this target is Rust, fallback
+tooling was used.
+
+RootAI parser location:
+
+```bash
+/home/alphareasoning/rootai_semantic_parser/
+```
+
+Successful Rust scan command:
+
+```bash
+/home/alphareasoning/rootai_semantic_parser/.venv/bin/semantic-parser \
+  --quick-mode /home/alphareasoning/projects/topology-s/ts_cli/src \
+  scan --format json --out /tmp/jinnguard-rootai-semantic-scan.json
+```
+
+Observed output:
+
+- Parsed 9 Rust source files under `ts_cli/src`.
+- Wrote graph JSON to `/tmp/jinnguard-rootai-semantic-scan.json`.
+- Output size was about 9.2 MB.
+
+To add the parser to an interactive shell environment:
+
+```bash
+export PATH="/home/alphareasoning/rootai_semantic_parser/.venv/bin:$PATH"
+semantic-parser --help
+```
+
+To persist for the current user, add that `export PATH=...` line to the shell
+profile used by the operator, such as `~/.bashrc` or `~/.profile`. Editing
+`~/.codex/skills` or user profile files is outside this workspace and requires
+explicit permission in this sandbox.
+
+## Remaining High-Value Work
+
+Do not claim these are closed yet.
+
+### Policy Generation Atomicity
+
+Open rows:
+
+- `JG-GAP-001`
+- `JG-GAP-007`
+
+Needed:
+
+- Introduce an immutable `PolicyGeneration` object containing policy, scope,
+  epoch, generated BPF artifacts, and digest.
+- Make every request resolve the current generation at decision time.
+- Replace/swap BPF maps atomically rather than appending updates.
+- Expose active generation through health/metrics.
+
+### Kernel Lifecycle and Scope
+
+Open rows:
+
+- `JG-GAP-002`
+- `JG-GAP-003`
+- `JG-GAP-023`
+- `JG-GAP-025`
+- `JG-GAP-048`
+
+Needed:
+
+- Pin/adopt LSM links and maps across daemon restart.
+- Make governed cgroup mandatory for active enterprise mode, with an explicit
+  dangerous global override.
+- Remove broad interpreter immunity from governed agent scope.
+- Key executable policy by workload/cgroup, not one shared cgroup-wide union.
+- Validate cgroup depth against the kernel's fixed traversal bound.
+
+### MCP Identity and Transport Canonicalization
+
+Open rows:
+
+- `JG-GAP-009`
+- `JG-GAP-011`
+- `JG-GAP-012`
+
+Needed:
+
+- Extract mTLS SAN/SPIFFE/fingerprint and map it to one configured agent node.
+- Bind replay, lineage, quota, audit, and policy lookup to that principal.
+- Authorize exactly the upstream HTTP method/path/host/body that will execute.
+- Add route/body mismatch tests.
+
+### Broker Isolation
+
+Open rows:
+
+- `JG-GAP-034`
+- `JG-GAP-035`
+
+Needed:
+
+- Implement or remove broker-owned network execution.
+- Move shell execution out of the daemon process into a sandboxed worker.
+- Add timeout, cgroup/namespace/seccomp, memory/CPU/output bounds, cancellation,
+  and no access to daemon secrets.
+
+### Audit and Manifest Durability
+
+Open rows:
+
+- `JG-GAP-038`
+- `JG-GAP-039`
+- `JG-GAP-040`
+- `JG-GAP-041`
+- `JG-GAP-042`
+- `JG-GAP-043`
+
+Needed:
+
+- Make lineage persistence failures observable and policy-relevant.
+- Return structured startup errors for DB failures.
+- Reconstruct manifest checkpoint state across restart.
+- Add manifest key epochs and immutable key history.
+- Move PII keys to an external/separate protected key store.
+- Define which actions require audit fsync before returning ALLOW.
+
+### Release and Operations Composition
+
+Open rows:
+
+- `JG-GAP-005`
+- `JG-GAP-006`
+- `JG-GAP-044`
+- `JG-GAP-046`
+- `JG-GAP-050`
+
+Needed:
+
+- Define one release bill of materials for enterprise binaries and all BPF
+  objects.
+- Compile all loaded LSM objects in ordinary CI.
+- Run release gates through the shipped systemd unit, not only root/manual tests.
+- Move quick start to pinned signed release artifacts.
+- Archive same-commit privileged kernel evidence for release candidates.
+
+## Suggested Next Commands
+
+Use these in order:
+
+```bash
+git diff -- ts_cli/src/main.rs ts_cli/src/mcp_gateway.rs ts_cli/src/governance.rs
+cargo test -q -p ts_cli --bin ts_cli policy_validation
+cargo test -q -p ts_cli --bin ts_cli mcp_gateway_tests
+cargo test -q -p ts_cli --bin ts_cli governance::tests
+cargo test -q -p ts_cli --bin ts_cli --features fleet
+```
+
+Then decide whether to split this work into separate commits:
+
+- policy validation and raw/fleet policy hardening
+- MCP opt-in, TLS bind, connection bounds, semantic-service injection
+- semantic degraded fallback and proposed-action scoring
+- documentation handoff
+
+## Pickup Notes
+
+- Keep future fixes surgical. The repo still contains large documented gaps, but
+  this pass intentionally closed only low-risk/high-leverage items.
+- Prefer targeted tests over full workspace tests when usage is tight.
+- Treat full `cargo fmt --check` failure as a known unrelated `ts_checker`
+  formatting issue unless you intentionally choose to reformat that crate.
+- Any work outside `/home/alphareasoning/projects/topology-s` requires sandbox
+  approval.

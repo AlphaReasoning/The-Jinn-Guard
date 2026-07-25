@@ -76,18 +76,22 @@ clang + bpftool) and install to `/usr/lib/jinnguard/lsm/`.
 | `JINNGUARD_PREVIOUS_SECRET_FILE=<path>` | Previous HMAC secret accepted during a bounded rotation grace window. Requires `JINNGUARD_PREVIOUS_SECRET_VALID_UNTIL`. | unset |
 | `JINNGUARD_PREVIOUS_SECRET_VALID_UNTIL=<epoch>` | Unix epoch seconds when the previous HMAC secret stops verifying. Requires `JINNGUARD_PREVIOUS_SECRET_FILE`. | unset |
 | `JINNGUARD_AGENT_SECRET_DIR=<dir>` | Optional directory of per-agent HMAC keys. Each regular file name is an `agent_id`; if present, that key is required for the matching agent. | unset |
+| `JINNGUARD_MCP_MAX_CONNECTIONS=<n>` | Maximum concurrent MCP gateway connections when `--enable-mcp` is set. | `1024` |
 | `ENABLE_EXPLAINABILITY=1` | Verbose per-decision explanations in the log. | off |
 
 CLI flags (set by the unit): `--socket-path --policy-file --secret-file
 --previous-secret-file --previous-secret-valid-until --agent-secret-dir
---lineage-file --audit-log --mcp-port`.
+--lineage-file --audit-log --enable-mcp --mcp-bind --mcp-port --mcp-upstream
+--mcp-tls-cert --mcp-tls-key --mcp-tls-ca`.
 
-**MCP gateway mTLS (optional).** Pass `--mcp-tls-cert <pem>`, `--mcp-tls-key <pem>`
-and `--mcp-tls-ca <pem>` *together* to require mutual TLS on the MCP gateway: the
-gateway presents its certificate and only admits clients presenting a certificate
-that chains to the CA bundle. Omit all three for plaintext (default). Supplying a
-*partial* set is a fatal config error (`code=78 kind=MCP_TLS_CONFIG`) — the daemon
-refuses to start rather than silently fall back to plaintext.
+**MCP gateway (opt-in).** The TCP MCP gateway is disabled unless `--enable-mcp`
+is set. `--mcp-bind` defaults to `127.0.0.1`; loopback plaintext is allowed for
+local development. Non-loopback binds require `--mcp-tls-cert <pem>`,
+`--mcp-tls-key <pem>` and `--mcp-tls-ca <pem>` together so the gateway presents
+its certificate and only admits clients presenting a certificate that chains to
+the CA bundle. Supplying a partial mTLS set, or binding a public address without
+mTLS, is a fatal config error (`code=78 kind=MCP_TLS_CONFIG`). Startup also fails
+closed if the configured MCP listener cannot bind.
 
 **RootAI remote semantic scorer mTLS (optional).** Pass `--rootai-url <https-url>`,
 `--rootai-tls-cert <pem>`, `--rootai-tls-key <pem>` and `--rootai-tls-ca <pem>`
@@ -95,8 +99,9 @@ together to use a remote semantic scorer over HTTPS with mutual TLS. Omit all
 four for the local heuristic classifier (default). Supplying a partial set is a
 fatal config error (`code=78 kind=ROOTAI_TLS_CONFIG`), and `--rootai-url` is
 mutually exclusive with `--rootai-socket`. Runtime scorer failures,
-low-confidence responses, oversized responses, parse failures, or TLS errors fall
-back to the local heuristic and do not change enforcement availability.
+low-confidence responses, oversized responses, parse failures, or TLS errors use
+a degraded heuristic fallback that raises risk and lowers confidence instead of
+silently loosening enforcement availability.
 
 ### Policy
 
@@ -127,6 +132,14 @@ agent_nodes:
 If the field is empty or omitted, legacy shared-key behavior is preserved. If a
 caller signs as that `agent_id` from any other UID, the daemon returns
 `DENY_AGENT_IDENTITY_BINDING`.
+
+Fleet policy pulls are available only in builds compiled with `--features fleet`
+or `--features enterprise`. If `--fleet-policy-url` is set, `--fleet-secret-file`
+is required, must be root-owned in production deployments, and must contain a key
+different from the admission HMAC secret. The daemon also persists the highest
+accepted bundle version to `--fleet-rollback-state` (default:
+`/var/lib/jinnguard/fleet-rollback-floor`) before applying cached or remote
+bundles, so restart cannot lower the rollback floor.
 
 Per-agent HMAC keys are optional and complement UID binding. Create a root-owned
 directory such as `/etc/jinnguard/agent-secrets`, put one key per file, and name

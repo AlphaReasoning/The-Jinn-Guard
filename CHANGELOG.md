@@ -301,10 +301,11 @@ Operability and review-driven hardening (moving toward pilot-ready).
   `fleet` Cargo feature** (part of `--features enterprise`; **off by default**).
   When built with the feature, the daemon can pull a signed, versioned
   `PolicyBundle` from an external fleet control plane, verify its HMAC-SHA256
-  signature (`--fleet-secret-file`, default: admission secret), enforce rollback
-  protection (version must not regress), cache the last good bundle for offline
-  restart (`--fleet-policy-cache`), and hot-reload on change. Every failure path
-  keeps the current policy (fail-safe). Default public builds are **single-node**
+  signature (`--fleet-secret-file`, required and distinct from the admission
+  secret), enforce rollback protection (version must not regress), persist the
+  highest accepted rollback floor (`--fleet-rollback-state`), cache the last good
+  bundle for offline restart (`--fleet-policy-cache`), and hot-reload on change.
+  Every failure path keeps the current policy (fail-safe). Default public builds are **single-node**
   and never reach the network for policy. The control-plane *server* that issues
   these bundles is **not** in this repo — it lives in the private
   `jinn-guard-enterprise` repo. This flag is the stable open-core integration

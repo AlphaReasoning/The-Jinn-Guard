@@ -118,6 +118,10 @@ If the sandbox MCP gateway port is busy, set `JINN_GUARD_MCP_PORT`, for example:
 JINN_GUARD_MCP_PORT=4860 make smoke
 ```
 
+The production daemon does not start the MCP TCP gateway unless `--enable-mcp`
+is set. It binds `127.0.0.1` by default; non-loopback binds require the full
+`--mcp-tls-cert`, `--mcp-tls-key`, and `--mcp-tls-ca` mTLS set.
+
 ## Step 2 Mandatory Mediation Runtime
 
 The repository also includes a locked agent runtime for development validation.
@@ -220,6 +224,11 @@ protection, hot-reload, and fleet dashboards — is the **enterprise** layer. Th
 client side ships here as a stable integration hook compiled only with
 `--features enterprise` (off by default); the control-plane **server** and fleet
 tooling are distributed separately.
+
+When the fleet client is enabled with `--fleet-policy-url`, operators must also
+provide a distinct `--fleet-secret-file`; reusing the admission HMAC secret is
+rejected. The daemon persists the highest accepted policy version with
+`--fleet-rollback-state` so restart cannot lower the rollback floor.
 
 Interested in fleet deployment or a pilot? Open an issue or reach out via the
 repo — happy to talk.

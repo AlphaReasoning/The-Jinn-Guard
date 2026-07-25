@@ -235,7 +235,7 @@ path keeps the current policy (fail-safe).
 |---|---|---|
 | Admission HMAC secret | Kernel keyring or root-owned `--secret-file`; optional root-owned `--previous-secret-file` for bounded rotation grace | B2/B6 |
 | Per-agent HMAC secrets | Optional root-owned `--agent-secret-dir`; each regular file name is an `agent_id` and its contents are that agent's signing key | B2/B6 |
-| Fleet bundle-signing key (verify side) | Root-owned `--fleet-secret-file` (defaults to admission secret) | B6/B8 |
+| Fleet bundle-signing key (verify side) | Root-owned `--fleet-secret-file`; required with `--fleet-policy-url` and rejected if it matches the admission secret | B6/B8 |
 | Audit pseudonym salt | Per-install, generated once, in the audit DB `audit_meta` | B7 |
 | Per-record commitment salts | In the erasable `audit_pii` rows (destroyed on erasure) | B7 |
 

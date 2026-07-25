@@ -17,7 +17,8 @@ use openssl::ssl::{SslAcceptor, SslFiletype, SslMethod, SslVerifyMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use crate::{
@@ -32,8 +33,7 @@ use crate::{
         PolicyDecision, RiskAssessment, SemanticAnalysisService, SemanticIntent,
     },
     intent_is_dangerous, is_enforcement_target, observed_risk_penalty, policy_decision,
-    protected_resource_reference, system_immunity, KernelTelemetryEvent, PolicyConfig,
-    TelemetryStore,
+    protected_resource_reference, system_immunity, KernelTelemetryEvent, TelemetryStore,
 };
 
 // ---------------------------------------------------------------------------
@@ -292,6 +292,12 @@ fn mcp_requires_intent_aware_enforcement(
         || params_contains_protected_resource(params)
 }
 
+fn mcp_requires_canonical_action(method: &str, params: &Value) -> bool {
+    method == "tools/call"
+        || intent_is_dangerous(method)
+        || params_contains_protected_resource(params)
+}
+
 fn params_contains_protected_resource(value: &Value) -> bool {
     match value {
         Value::String(s) => protected_resource_reference(s),
@@ -311,8 +317,10 @@ fn params_contains_protected_resource(value: &Value) -> bool {
 const MAX_MCP_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MCP_UPSTREAM_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const MCP_REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const MCP_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MCP_UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const MCP_UPSTREAM_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
+const MCP_DEFAULT_MAX_CONNECTIONS: usize = 1024;
 
 struct HttpRequest {
     method: String,
@@ -428,17 +436,29 @@ fn extract_mcp_proposed_action(
 ) -> Option<crate::governance::ProposedAction> {
     if method == "tools/call" {
         if let Some(name) = params.get("name").and_then(|v| v.as_str()) {
-            let args = params.get("arguments").cloned().unwrap_or(serde_json::json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or(serde_json::json!({}));
             match name {
-                "shell" | "bash" | "exec" | "terminal" | "command" | "run_command" | "execute_command" => {
-                    if let Some(cmd) = args.get("command").or_else(|| args.get("cmd")).and_then(|v| v.as_str()) {
+                "shell" | "bash" | "exec" | "terminal" | "command" | "run_command"
+                | "execute_command" => {
+                    if let Some(cmd) = args
+                        .get("command")
+                        .or_else(|| args.get("cmd"))
+                        .and_then(|v| v.as_str())
+                    {
                         return Some(crate::governance::ProposedAction::ShellCommand {
                             command: cmd.to_string(),
                         });
                     }
                 }
                 "write_file" | "create_file" | "edit_file" | "save_file" => {
-                    if let Some(path) = args.get("path").or_else(|| args.get("file_path")).and_then(|v| v.as_str()) {
+                    if let Some(path) = args
+                        .get("path")
+                        .or_else(|| args.get("file_path"))
+                        .and_then(|v| v.as_str())
+                    {
                         let content = args
                             .get("content")
                             .or_else(|| args.get("contents"))
@@ -465,7 +485,11 @@ fn extract_mcp_proposed_action(
                     }
                 }
                 _ => {
-                    if let Some(cmd) = args.get("command").or_else(|| args.get("cmd")).and_then(|v| v.as_str()) {
+                    if let Some(cmd) = args
+                        .get("command")
+                        .or_else(|| args.get("cmd"))
+                        .and_then(|v| v.as_str())
+                    {
                         return Some(crate::governance::ProposedAction::ShellCommand {
                             command: cmd.to_string(),
                         });
@@ -476,7 +500,11 @@ fn extract_mcp_proposed_action(
                             url: url.to_string(),
                         });
                     }
-                    if let Some(path) = args.get("path").or_else(|| args.get("file_path")).and_then(|v| v.as_str()) {
+                    if let Some(path) = args
+                        .get("path")
+                        .or_else(|| args.get("file_path"))
+                        .and_then(|v| v.as_str())
+                    {
                         let content = args
                             .get("content")
                             .or_else(|| args.get("contents"))
@@ -505,6 +533,7 @@ pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
     audit_logger: Arc<AuditLogger>,
     telemetry_store: TelemetryStore,
     secret: Arc<Vec<u8>>,
+    semantic_service: Arc<CombinedSemanticService>,
     upstream_addr: String,
     nonce_store: Arc<Mutex<McpReplayGuard>>,
 ) {
@@ -630,6 +659,28 @@ pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
         requested_capabilities: vec![],
         proposed_action: extract_mcp_proposed_action(&jsonrpc.method, &jsonrpc.params),
     };
+
+    if proposal.proposed_action.is_none()
+        && mcp_requires_canonical_action(&jsonrpc.method, &jsonrpc.params)
+    {
+        eprintln!(
+            "[mcp_gateway] DENY_UNPARSEABLE_ACTION peer={peer_ip} method={}",
+            jsonrpc.method
+        );
+        let body = serde_json::to_vec(&serde_json::json!({
+            "signal": "DENY_UNPARSEABLE_ACTION",
+            "reason": "mcp_action_unparseable",
+            "jsonrpc": "2.0",
+            "id": jsonrpc.id,
+            "error": {
+                "code": -32600,
+                "message": "Request denied by Jinn Guard: MCP action could not be canonicalized",
+            }
+        }))
+        .unwrap_or_default();
+        let _ = write_http_response(&mut stream, 403, "Forbidden", "application/json", &body).await;
+        return;
+    }
 
     // Use dummy PID/UID/GID (0) for MCP connections — no SO_PEERCRED available over TCP.
     let observation = ObservationRecord::from_peer(0, 0, 0);
@@ -823,11 +874,6 @@ pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
     // MCP gateway agents are not required to be in agent_nodes; if absent, they
     // proceed with an anonymous/low-privilege risk profile.
 
-    let semantic_service = CombinedSemanticService {
-        rootai_socket_path: None,
-        rootai_remote: None,
-        fallback_count: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-    };
     let semantic_intent = semantic_service.classify(&proposal);
     let capability_profile =
         CapabilityProfile::from_observation(&observation, &proposal.requested_capabilities);
@@ -948,7 +994,7 @@ pub(crate) async fn handle_mcp_connection<S: AsyncRead + AsyncWrite + Unpin>(
     // ── Execution broker ─────────────────────────────────────────────────
     let exec_action = proposal.proposed_action.clone().unwrap_or_else(|| {
         crate::governance::ProposedAction::ShellCommand {
-            command: format!("echo 'mcp_proxy:{}'", jsonrpc.method),
+            command: String::new(),
         }
     });
     let exec_req = ExecutionRequest {
@@ -1199,13 +1245,15 @@ async fn accept_tls(
 // acceptor; bundling these into a struct would not improve clarity.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_mcp_gateway(
-    port: u16,
+    listener: TcpListener,
+    bind_addr: String,
     upstream: String,
     active_policy: Arc<Mutex<crate::PolicyConfig>>,
     registry_store: Arc<Mutex<LineageRegistry>>,
     audit_logger: Arc<AuditLogger>,
     telemetry_store: TelemetryStore,
     secret: Arc<Vec<u8>>,
+    semantic_service: Arc<CombinedSemanticService>,
     tls: Option<Arc<SslAcceptor>>,
 ) {
     // Shared replay guard for all MCP connections on this gateway instance.
@@ -1217,77 +1265,87 @@ pub(crate) async fn run_mcp_gateway(
     let nonce_store: Arc<Mutex<McpReplayGuard>> = Arc::new(Mutex::new(
         McpReplayGuard::with_capacity_and_window(MCP_MAX_REPLAY_ENTRIES, window_secs),
     ));
-    let addr = format!("[::]:{port}");
-    let listener = match tokio::net::TcpListener::bind(&addr).await {
-        Ok(l) => {
-            let mode = if tls.is_some() { "mTLS" } else { "plaintext" };
-            println!("[MCP] gateway listening on {addr} ({mode})");
-            l
-        }
-        Err(e) => {
-            eprintln!("[MCP] failed to bind gateway on {addr}: {e}");
-            return;
-        }
-    };
+    let max_connections = std::env::var("JINNGUARD_MCP_MAX_CONNECTIONS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(MCP_DEFAULT_MAX_CONNECTIONS);
+    let connection_slots = Arc::new(Semaphore::new(max_connections));
+    let mode = if tls.is_some() { "mTLS" } else { "plaintext" };
+    println!("[MCP] gateway listening on {bind_addr} ({mode}, max_connections={max_connections})");
 
     loop {
         match listener.accept().await {
             Ok((stream, peer_addr)) => {
+                let permit = match Arc::clone(&connection_slots).acquire_owned().await {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        eprintln!("[MCP] connection limiter closed; dropping {peer_addr}");
+                        continue;
+                    }
+                };
                 let active_policy_clone = Arc::clone(&active_policy);
                 let registry_clone = Arc::clone(&registry_store);
                 let logger_clone = Arc::clone(&audit_logger);
                 let telemetry_clone = Arc::clone(&telemetry_store);
                 let upstream_clone = upstream.clone();
                 let secret_clone = Arc::clone(&secret);
+                let semantic_clone = Arc::clone(&semantic_service);
                 let tls_clone = tls.clone();
                 let nonce_clone = Arc::clone(&nonce_store);
 
                 tokio::spawn(async move {
-                    let worker = tokio::spawn(async move {
-                        // With mTLS configured, complete (and verify) the handshake
-                        // before the connection reaches the governance pipeline; a
-                        // failed handshake drops the connection fail-closed.
-                        match tls_clone {
-                            Some(acceptor) => match accept_tls(&acceptor, stream).await {
-                                Ok(tls_stream) => {
-                                    handle_mcp_connection(
-                                        tls_stream,
-                                        peer_addr,
-                                        active_policy_clone,
-                                        registry_clone,
-                                        logger_clone,
-                                        telemetry_clone,
-                                        secret_clone,
-                                        upstream_clone,
-                                        nonce_clone,
-                                    )
-                                    .await;
-                                }
+                    let _permit = permit;
+                    // With mTLS configured, complete (and verify) the handshake
+                    // before the connection reaches the governance pipeline; a
+                    // failed or slow handshake drops the connection fail-closed.
+                    match tls_clone {
+                        Some(acceptor) => {
+                            match timeout(MCP_TLS_HANDSHAKE_TIMEOUT, accept_tls(&acceptor, stream))
+                                .await
+                            {
+                                Ok(tls_stream) => match tls_stream {
+                                    Ok(tls_stream) => {
+                                        handle_mcp_connection(
+                                            tls_stream,
+                                            peer_addr,
+                                            active_policy_clone,
+                                            registry_clone,
+                                            logger_clone,
+                                            telemetry_clone,
+                                            secret_clone,
+                                            semantic_clone,
+                                            upstream_clone,
+                                            nonce_clone,
+                                        )
+                                        .await;
+                                    }
+                                    Err(e) => eprintln!(
+                                        "[MCP] mTLS handshake rejected from {peer_addr}: {e}"
+                                    ),
+                                },
                                 Err(e) => {
-                                    eprintln!("[MCP] mTLS handshake rejected from {peer_addr}: {e}")
+                                    eprintln!(
+                                        "[MCP] mTLS handshake timed out from {peer_addr}: {e}"
+                                    )
                                 }
-                            },
-                            None => {
-                                handle_mcp_connection(
-                                    stream,
-                                    peer_addr,
-                                    active_policy_clone,
-                                    registry_clone,
-                                    logger_clone,
-                                    telemetry_clone,
-                                    secret_clone,
-                                    upstream_clone,
-                                    nonce_clone,
-                                )
-                                .await;
                             }
                         }
-                    });
-
-                    if let Err(err) = worker.await {
-                        eprintln!(
-                            "[mcp_gateway] isolated connection task failure from {peer_addr}: {err}"
-                        );
+                        None => {
+                            handle_mcp_connection(
+                                stream,
+                                peer_addr,
+                                active_policy_clone,
+                                registry_clone,
+                                logger_clone,
+                                telemetry_clone,
+                                secret_clone,
+                                semantic_clone,
+                                upstream_clone,
+                                nonce_clone,
+                            )
+                            .await;
+                        }
                     }
                 });
             }
@@ -1459,6 +1517,33 @@ mod mcp_gateway_tests {
         assert_eq!(parsed.method, "POST");
         assert_eq!(parsed.path, "/rpc");
         assert_eq!(parsed.body, body);
+    }
+
+    #[test]
+    fn mcp_tools_call_requires_canonical_action() {
+        let params = serde_json::json!({
+            "name": "unknown_tool",
+            "arguments": { "message": "no supported action fields" }
+        });
+        assert!(mcp_requires_canonical_action("tools/call", &params));
+        assert!(
+            extract_mcp_proposed_action("tools/call", &params).is_none(),
+            "unknown side-effecting tool calls must be denied by the handler, not scored as a dummy action"
+        );
+    }
+
+    #[test]
+    fn mcp_tools_call_extracts_shell_command() {
+        let params = serde_json::json!({
+            "name": "run_command",
+            "arguments": { "command": "id" }
+        });
+        let action = extract_mcp_proposed_action("tools/call", &params)
+            .expect("known shell tool should canonicalize");
+        assert!(matches!(
+            action,
+            crate::governance::ProposedAction::ShellCommand { ref command } if command == "id"
+        ));
     }
 
     #[tokio::test]

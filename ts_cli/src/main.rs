@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::net::IpAddr;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
@@ -161,6 +162,12 @@ struct CliArgs {
     #[arg(long)]
     manifest_pubkey: Option<String>,
     /// MCP gateway TCP port
+    #[arg(long, default_value_t = false)]
+    enable_mcp: bool,
+    /// MCP gateway bind address. Loopback by default; non-loopback requires mTLS.
+    #[arg(long, default_value = "127.0.0.1")]
+    mcp_bind: String,
+    /// MCP gateway TCP port
     #[arg(long, default_value_t = 4750)]
     mcp_port: u16,
     /// MCP upstream server address
@@ -181,7 +188,8 @@ struct CliArgs {
     #[arg(long)]
     policy_server: Option<String>,
     /// Optional local RootAI semantic scorer Unix socket. Mutually exclusive
-    /// with --rootai-url. If unavailable, the daemon falls back to heuristics.
+    /// with --rootai-url. If unavailable, the daemon uses degraded heuristic
+    /// fallback so configured scorer failure cannot lower risk.
     #[arg(long)]
     rootai_socket: Option<String>,
     /// Optional remote RootAI semantic scorer URL. Requires
@@ -210,8 +218,8 @@ struct CliArgs {
     #[cfg(feature = "fleet")]
     #[arg(long)]
     fleet_policy_url: Option<String>,
-    /// Optional separate key file used to verify fleet bundle signatures.
-    /// Defaults to the admission secret (`--secret-file`) when unset.
+    /// Required separate key file used to verify fleet bundle signatures when
+    /// --fleet-policy-url is set. It must not equal the admission secret.
     #[cfg(feature = "fleet")]
     #[arg(long)]
     fleet_secret_file: Option<String>,
@@ -221,6 +229,10 @@ struct CliArgs {
     #[cfg(feature = "fleet")]
     #[arg(long)]
     fleet_policy_cache: Option<String>,
+    /// Durable monotonic rollback floor for accepted fleet bundle versions.
+    #[cfg(feature = "fleet")]
+    #[arg(long, default_value = "/var/lib/jinnguard/fleet-rollback-floor")]
+    fleet_rollback_state: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -339,6 +351,161 @@ fn default_ceiling() -> f64 {
     95.0
 }
 
+fn validate_policy_yaml(yaml: &PolicyYaml) -> Result<()> {
+    if !yaml.global_safety_ceiling.is_finite()
+        || !(0.0..=100.0).contains(&yaml.global_safety_ceiling)
+    {
+        anyhow::bail!(
+            "policy validation failed: global_safety_ceiling must be finite and within 0..=100"
+        );
+    }
+
+    let mut ids = HashSet::new();
+    for node in &yaml.agent_nodes {
+        if !valid_agent_secret_id(&node.id) {
+            anyhow::bail!(
+                "policy validation failed: agent_nodes[].id {:?} is empty or invalid",
+                node.id
+            );
+        }
+        if !ids.insert(node.id.clone()) {
+            anyhow::bail!(
+                "policy validation failed: duplicate agent_nodes[].id {:?}",
+                node.id
+            );
+        }
+        for invariant in &node.invariants {
+            validate_policy_invariant_expression(invariant)?;
+        }
+    }
+
+    for prefix in &yaml.enforcement_scope.governed_path_prefixes {
+        validate_governed_scope_prefix(prefix)?;
+    }
+    validate_network_ip_entries(
+        "network_policy.allowed_ips",
+        &yaml.network_policy.allowed_ips,
+    )?;
+    validate_network_ip_entries("network_policy.denied_ips", &yaml.network_policy.denied_ips)?;
+    validate_string_entries(
+        "network_policy.allowed_unix_sockets",
+        &yaml.network_policy.allowed_unix_sockets,
+    )?;
+
+    Ok(())
+}
+
+fn validate_string_entries(field: &str, entries: &[String]) -> Result<()> {
+    for entry in entries {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() || trimmed.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
+            anyhow::bail!("policy validation failed: {field} contains an invalid entry");
+        }
+    }
+    Ok(())
+}
+
+fn validate_network_ip_entries(field: &str, entries: &[String]) -> Result<()> {
+    validate_string_entries(field, entries)?;
+    for entry in entries {
+        if parse_policy_ip_entry(entry).is_none() {
+            anyhow::bail!(
+                "policy validation failed: {field} contains unsupported IP entry {:?}",
+                entry
+            );
+        }
+    }
+    Ok(())
+}
+
+fn parse_policy_ip_entry(entry: &str) -> Option<IpAddr> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let host = if let Some(stripped) = trimmed.strip_prefix('[') {
+        stripped.split_once(']').map(|(host, _)| host)?
+    } else if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Some(ip);
+    } else {
+        trimmed
+            .rsplit_once(':')
+            .map(|(host, _)| host)
+            .unwrap_or(trimmed)
+    };
+    host.parse::<IpAddr>().ok()
+}
+
+fn validate_governed_scope_prefix(prefix: &str) -> Result<()> {
+    let trimmed = prefix.trim();
+    if trimmed.is_empty()
+        || !trimmed.starts_with('/')
+        || trimmed.contains('\0')
+        || is_base_system_path(trimmed)
+    {
+        anyhow::bail!(
+            "policy validation failed: unsafe governed_path_prefix {:?}",
+            prefix
+        );
+    }
+    Ok(())
+}
+
+fn validate_policy_invariant_expression(invariant: &str) -> Result<()> {
+    let (lhs, _op, rhs) = parse_policy_invariant(invariant).ok_or_else(|| {
+        anyhow::anyhow!("policy validation failed: cannot parse invariant {invariant:?}")
+    })?;
+    if !valid_invariant_variable(lhs) {
+        anyhow::bail!(
+            "policy validation failed: invalid invariant variable {:?} in {:?}",
+            lhs,
+            invariant
+        );
+    }
+    let rhs_value = match rhs {
+        "true" | "false" => 0.0,
+        other => other.parse::<f64>().map_err(|_| {
+            anyhow::anyhow!(
+                "policy validation failed: invalid invariant literal {:?} in {:?}",
+                rhs,
+                invariant
+            )
+        })?,
+    };
+    const Z3_FIXED_POINT_LIMIT: f64 = i32::MAX as f64 / 1_000_000.0;
+    if !rhs_value.is_finite()
+        || rhs_value > Z3_FIXED_POINT_LIMIT
+        || rhs_value < -Z3_FIXED_POINT_LIMIT
+    {
+        anyhow::bail!(
+            "policy validation failed: invariant literal {:?} is outside Z3 fixed-point range",
+            rhs
+        );
+    }
+    Ok(())
+}
+
+fn parse_policy_invariant(invariant: &str) -> Option<(&str, &str, &str)> {
+    for op in ["<=", ">=", "==", "<", ">"] {
+        if let Some(pos) = invariant.find(op) {
+            let lhs = invariant[..pos].trim();
+            let rhs = invariant[pos + op.len()..].trim();
+            if !lhs.is_empty() && !rhs.is_empty() {
+                return Some((lhs, op, rhs));
+            }
+        }
+    }
+    None
+}
+
+fn valid_invariant_variable(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 fn policy_config_from_yaml(yaml: PolicyYaml, allow_anonymous_override: bool) -> PolicyConfig {
     let agent_nodes: HashMap<String, AgentNodePolicy> = yaml
         .agent_nodes
@@ -362,6 +529,7 @@ fn policy_config_from_yaml(yaml: PolicyYaml, allow_anonymous_override: bool) -> 
 
 fn parse_policy_content(content: &str, allow_anonymous_override: bool) -> Result<PolicyConfig> {
     let yaml = serde_yaml::from_str::<PolicyYaml>(content).context("invalid policy YAML")?;
+    validate_policy_yaml(&yaml)?;
     let scope = yaml.enforcement_scope.governed_path_prefixes.clone();
     let policy = policy_config_from_yaml(yaml, allow_anonymous_override);
     // Sync the process-wide enforcement scope only after a successful parse. A
@@ -428,6 +596,28 @@ fn load_policy_from_path(policy_file: &str) -> PolicyConfig {
     }
 }
 
+fn parse_mcp_bind_addr(bind: &str) -> Result<IpAddr> {
+    bind.parse::<IpAddr>().with_context(|| {
+        format!("invalid --mcp-bind address {bind:?}; use an IPv4 or IPv6 address")
+    })
+}
+
+fn mcp_bind_requires_tls(ip: IpAddr) -> bool {
+    !ip.is_loopback()
+}
+
+fn validate_policy_server_url(policy_url: &str) -> Result<()> {
+    let url = reqwest::Url::parse(policy_url)
+        .with_context(|| format!("invalid --policy-server URL {policy_url:?}"))?;
+    if url.scheme() != "https" {
+        anyhow::bail!("--policy-server must use https://");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        anyhow::bail!("--policy-server must not embed credentials in the URL");
+    }
+    Ok(())
+}
+
 /// Parse policy YAML *content* (e.g., the `policy_yaml` field of a verified
 /// fleet bundle) into a `PolicyConfig`, applying the same enforcement-scope
 /// sync as a file load. Returns `None` when the content is not valid policy
@@ -435,6 +625,36 @@ fn load_policy_from_path(policy_file: &str) -> PolicyConfig {
 #[cfg(feature = "fleet")]
 fn parse_policy_yaml(content: &str, allow_anonymous: bool) -> Option<PolicyConfig> {
     parse_policy_content(content, allow_anonymous).ok()
+}
+
+#[cfg(feature = "fleet")]
+fn load_fleet_rollback_floor(path: &str) -> Option<u64> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|content| content.trim().parse::<u64>().ok())
+}
+
+#[cfg(feature = "fleet")]
+fn store_fleet_rollback_floor(path: &str, version: u64) -> Result<()> {
+    let path = Path::new(path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "failed to create fleet rollback state directory {}",
+                parent.display()
+            )
+        })?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, format!("{version}\n"))
+        .with_context(|| format!("failed to write fleet rollback state {}", tmp.display()))?;
+    fs::rename(&tmp, path).with_context(|| {
+        format!(
+            "failed to atomically replace fleet rollback state {}",
+            path.display()
+        )
+    })?;
+    Ok(())
 }
 
 fn ensure_control_socket_allowlist(policy: &mut PolicyConfig, socket_path: &str) {
@@ -658,14 +878,22 @@ fn load_required_secret(path: Option<&str>) -> Result<Vec<u8>> {
 }
 
 #[cfg(feature = "fleet")]
-fn load_secret_from_file(path: Option<&str>) -> Vec<u8> {
-    load_required_secret(path).unwrap_or_else(|_| {
+fn load_fleet_secret_file(path: &str) -> Vec<u8> {
+    let secret = read_secret_file(path).unwrap_or_else(|err| {
         exit_codes::fatal(
             exit_codes::EX_CONFIG,
-            "SECRET_MISSING",
-            "No HMAC secret. Use --secret-file or configure the kernel keyring.",
+            "FLEET_SECRET_CONFIG",
+            &format!("failed to read --fleet-secret-file: {err:#}"),
         )
-    })
+    });
+    if secret.is_empty() {
+        exit_codes::fatal(
+            exit_codes::EX_CONFIG,
+            "FLEET_SECRET_CONFIG",
+            "--fleet-secret-file must not be empty",
+        );
+    }
+    secret
 }
 
 fn validate_previous_secret_config(
@@ -3029,7 +3257,10 @@ fn verify_z3_policy_invariants(
     context_vars.insert("topology_risk".to_string(), assessment.topology_risk);
     context_vars.insert("fused_risk".to_string(), assessment.fused_risk);
     context_vars.insert("trust_score".to_string(), assessment.trust_score);
-    context_vars.insert("privilege_tier".to_string(), agent_node.privilege_tier as f64);
+    context_vars.insert(
+        "privilege_tier".to_string(),
+        agent_node.privilege_tier as f64,
+    );
     context_vars.insert(
         "is_root".to_string(),
         if capability_profile.is_root { 1.0 } else { 0.0 },
@@ -3670,11 +3901,7 @@ fn network_resource_ip(resource: &str) -> &str {
 fn matches_network_entry(resource: &str, ip: &str, entries: &[String]) -> bool {
     entries.iter().any(|entry| {
         let entry = entry.trim();
-        !entry.is_empty()
-            && (resource == entry
-                || ip == entry
-                || resource.starts_with(entry)
-                || ip.starts_with(entry))
+        !entry.is_empty() && (resource == entry || ip == entry)
     })
 }
 
@@ -5135,6 +5362,23 @@ mod kernel_network_policy_mirror_tests {
         }
     }
 
+    fn inet_connect(resource: &str) -> LsmRequest {
+        LsmRequest {
+            ppid: 0,
+            cookie: 1,
+            pid: std::process::id(),
+            req_type: LsmRequestType::Connect,
+            source_program: 0,
+            family: libc::AF_INET as u16,
+            tty: None,
+            is_interactive: false,
+            process_path: None,
+            resource: resource.to_string(),
+            resolved_path: None,
+            payload_preview: vec![],
+        }
+    }
+
     #[test]
     fn unix_default_deny_uses_exact_allowlist_match() {
         let policy = NetworkPolicy {
@@ -5164,6 +5408,23 @@ mod kernel_network_policy_mirror_tests {
 
         assert!(matches!(
             lsm_network_verdict(&unix_connect("/tmp/not-listed.sock"), &policy),
+            Verdict::Allow
+        ));
+    }
+
+    #[test]
+    fn ip_policy_mirror_uses_exact_address_or_resource_match() {
+        let policy = NetworkPolicy {
+            denied_ips: vec!["10.0.0.1".to_string()],
+            ..NetworkPolicy::default()
+        };
+
+        assert!(matches!(
+            lsm_network_verdict(&inet_connect("10.0.0.1:443"), &policy),
+            Verdict::Deny
+        ));
+        assert!(matches!(
+            lsm_network_verdict(&inet_connect("10.0.0.10:443"), &policy),
             Verdict::Allow
         ));
     }
@@ -5777,6 +6038,13 @@ async fn run() -> Result<()> {
 
     // ── Optional: remote policy refresh ──────────────────────────────────
     if let Some(policy_url) = args.policy_server.clone() {
+        if let Err(err) = validate_policy_server_url(&policy_url) {
+            exit_codes::fatal(
+                exit_codes::EX_CONFIG,
+                "POLICY_SERVER_CONFIG",
+                &format!("{err:#}"),
+            );
+        }
         let active_policy = Arc::clone(&active_policy);
         let policy_epoch = Arc::clone(&policy_epoch);
         let refresh_secs = args.policy_refresh_secs;
@@ -5801,6 +6069,13 @@ async fn run() -> Result<()> {
                             Ok(resp) => {
                                 if resp.status() == 304 {
                                     // Not modified
+                                    continue;
+                                }
+                                if !resp.status().is_success() {
+                                    eprintln!(
+                                        "[policy-server] server returned {}; keeping active policy",
+                                        resp.status()
+                                    );
                                     continue;
                                 }
                                 let new_etag = resp
@@ -5868,17 +6143,35 @@ async fn run() -> Result<()> {
         let policy_epoch = Arc::clone(&policy_epoch);
         let refresh_secs = args.policy_refresh_secs;
         let allow_anonymous = args.allow_anonymous;
-        // Verify with a dedicated fleet key if provided, else the admission secret.
+        // Verify fleet bundles with a dedicated key. Reusing the admission key
+        // lets any proposal-signing principal mint fleet policies if it can
+        // influence the endpoint or cache.
         let fleet_key: Vec<u8> = match args.fleet_secret_file.as_deref() {
-            Some(path) => load_secret_from_file(Some(path)),
-            None => (*secret).clone(),
+            Some(path) => load_fleet_secret_file(path),
+            None => exit_codes::fatal(
+                exit_codes::EX_CONFIG,
+                "FLEET_SECRET_CONFIG",
+                "--fleet-secret-file is required when --fleet-policy-url is set",
+            ),
         };
+        if fleet_key == *secret {
+            exit_codes::fatal(
+                exit_codes::EX_CONFIG,
+                "FLEET_SECRET_CONFIG",
+                "--fleet-secret-file must not contain the admission HMAC secret",
+            );
+        }
         let cache_path = args.fleet_policy_cache.clone();
+        let rollback_state_path = args.fleet_rollback_state.clone();
         let socket_path = args.socket_path.clone();
         tokio::spawn(async move {
             // Rollback floor: never accept a bundle older than this. Seeded from
-            // the active policy and ratcheted up as newer bundles are applied.
+            // the active policy and durable state, then ratcheted up as newer
+            // bundles are applied.
             let mut min_version: u64 = active_policy.lock().unwrap().fleet_policy_min_version;
+            if let Some(durable_floor) = load_fleet_rollback_floor(&rollback_state_path) {
+                min_version = min_version.max(durable_floor);
+            }
             let mut applied_version: u64 = 0;
 
             // Offline resilience: seed from the on-disk cache on startup.
@@ -5888,15 +6181,24 @@ async fn run() -> Result<()> {
                         if let Some(mut cfg) =
                             parse_policy_yaml(&bundle.policy_yaml, allow_anonymous)
                         {
-                            ensure_control_socket_allowlist(&mut cfg, &socket_path);
-                            *active_policy.lock().unwrap() = cfg;
-                            policy_epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
-                            applied_version = bundle.version;
-                            min_version = min_version.max(bundle.version);
-                            println!(
-                                "[fleet] seeded policy from cache (version={})",
-                                bundle.version
-                            );
+                            let candidate_floor = min_version.max(bundle.version);
+                            if let Err(err) =
+                                store_fleet_rollback_floor(&rollback_state_path, candidate_floor)
+                            {
+                                eprintln!(
+                                    "[fleet] failed to persist rollback floor; refusing cached seed: {err:#}"
+                                );
+                            } else {
+                                ensure_control_socket_allowlist(&mut cfg, &socket_path);
+                                *active_policy.lock().unwrap() = cfg;
+                                policy_epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
+                                applied_version = bundle.version;
+                                min_version = candidate_floor;
+                                println!(
+                                    "[fleet] seeded policy from cache (version={})",
+                                    bundle.version
+                                );
+                            }
                         }
                     }
                 }
@@ -5975,11 +6277,21 @@ async fn run() -> Result<()> {
                 }
                 match parse_policy_yaml(&bundle.policy_yaml, allow_anonymous) {
                     Some(mut cfg) => {
+                        let candidate_floor = min_version.max(bundle.version);
+                        if let Err(err) =
+                            store_fleet_rollback_floor(&rollback_state_path, candidate_floor)
+                        {
+                            eprintln!(
+                                "[fleet] failed to persist rollback floor; refusing bundle version {}: {err:#}",
+                                bundle.version
+                            );
+                            continue;
+                        }
                         ensure_control_socket_allowlist(&mut cfg, &socket_path);
                         *active_policy.lock().unwrap() = cfg;
                         policy_epoch.fetch_add(1, std::sync::atomic::Ordering::Release);
                         applied_version = bundle.version;
-                        min_version = min_version.max(bundle.version);
+                        min_version = candidate_floor;
                         if let Some(ref cp) = cache_path {
                             if let Err(e) = fleet_policy::cache_bundle(&bundle, cp) {
                                 eprintln!("[fleet] cache write failed: {e}");
@@ -5999,25 +6311,34 @@ async fn run() -> Result<()> {
         });
     }
 
-    // ── MCP gateway ───────────────────────────────────────────────────────
-    {
-        let mcp_port = args.mcp_port;
-        let mcp_upstream = args.mcp_upstream.clone();
-        let active_policy = Arc::clone(&active_policy);
-        let registry_clone = Arc::clone(&registry_store);
-        let audit_clone = Arc::clone(&audit_logger);
-        let telemetry_clone = Arc::clone(&telemetry_store);
-        let secret_clone = Arc::clone(&secret);
+    // ── Optional MCP gateway ──────────────────────────────────────────────
+    if args.enable_mcp {
+        let bind_ip = parse_mcp_bind_addr(&args.mcp_bind).unwrap_or_else(|err| {
+            exit_codes::fatal(
+                exit_codes::EX_CONFIG,
+                "MCP_BIND_CONFIG",
+                &format!("{err:#}"),
+            )
+        });
 
         // #11 optional mTLS: all three of --mcp-tls-{cert,key,ca} must be set
-        // together. A partial combination is a configuration error (fail-closed:
-        // we refuse to start rather than silently fall back to plaintext).
+        // together. Non-loopback binds require mTLS because they expose a
+        // network-facing governance/proxy surface.
         let mcp_tls = match (
             args.mcp_tls_cert.clone(),
             args.mcp_tls_key.clone(),
             args.mcp_tls_ca.clone(),
         ) {
-            (None, None, None) => None,
+            (None, None, None) => {
+                if mcp_bind_requires_tls(bind_ip) {
+                    exit_codes::fatal(
+                        exit_codes::EX_CONFIG,
+                        "MCP_TLS_CONFIG",
+                        "MCP non-loopback binds require --mcp-tls-cert, --mcp-tls-key and --mcp-tls-ca",
+                    );
+                }
+                None
+            }
             (Some(cert), Some(key), Some(ca)) => {
                 let cfg = mcp_gateway::McpTlsConfig { cert, key, ca };
                 match mcp_gateway::build_mcp_tls_acceptor(&cfg) {
@@ -6041,19 +6362,41 @@ async fn run() -> Result<()> {
             ),
         };
 
+        let bind_addr = format!("{}:{}", bind_ip, args.mcp_port);
+        let listener = tokio::net::TcpListener::bind(&bind_addr)
+            .await
+            .unwrap_or_else(|err| {
+                exit_codes::fatal(
+                    exit_codes::EX_UNAVAILABLE,
+                    "MCP_BIND_FAILED",
+                    &format!("failed to bind MCP gateway on {bind_addr}: {err}"),
+                )
+            });
+
+        let mcp_upstream = args.mcp_upstream.clone();
+        let active_policy = Arc::clone(&active_policy);
+        let registry_clone = Arc::clone(&registry_store);
+        let audit_clone = Arc::clone(&audit_logger);
+        let telemetry_clone = Arc::clone(&telemetry_store);
+        let secret_clone = Arc::clone(&secret);
+        let semantic_clone = Arc::clone(&semantic_service);
         tokio::spawn(async move {
             mcp_gateway::run_mcp_gateway(
-                mcp_port,
+                listener,
+                bind_addr,
                 mcp_upstream,
                 active_policy,
                 registry_clone,
                 audit_clone,
                 telemetry_clone,
                 secret_clone,
+                semantic_clone,
                 mcp_tls,
             )
             .await;
         });
+    } else {
+        eprintln!("[startup] MCP gateway disabled; pass --enable-mcp to start it");
     }
 
     // ── UDS listener (primary enforcement path) ───────────────────────────
@@ -6393,7 +6736,8 @@ mod interpreter_bypass_tests {
 mod governed_scope_tests {
     use super::{
         is_base_system_path, is_enforcement_target, is_path_in_test_scope, load_policy_from_path,
-        path_is_governed, set_governed_scope_prefixes, try_load_policy_from_path,
+        mcp_bind_requires_tls, parse_mcp_bind_addr, parse_policy_content, path_is_governed,
+        set_governed_scope_prefixes, try_load_policy_from_path, validate_policy_server_url,
     };
     use std::sync::Mutex;
     use std::{fs, path::PathBuf};
@@ -6572,6 +6916,110 @@ enforcement_scope:
         assert!(path_is_governed("/opt/jinn-agent/runner"));
         let _ = fs::remove_file(path);
         reset();
+    }
+
+    #[test]
+    fn policy_validation_rejects_duplicate_agent_ids() {
+        let _g = SCOPE_TEST_LOCK.lock().unwrap();
+        reset();
+        let err = parse_policy_content(
+            r#"
+global_safety_ceiling: 80
+agent_nodes:
+  - id: duplicate-agent
+    privilege_tier: 1
+  - id: duplicate-agent
+    privilege_tier: 2
+"#,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("duplicate agent_nodes"), "got: {err}");
+        reset();
+    }
+
+    #[test]
+    fn policy_validation_rejects_unsafe_scope_at_activation() {
+        let _g = SCOPE_TEST_LOCK.lock().unwrap();
+        reset();
+        let err = parse_policy_content(
+            r#"
+global_safety_ceiling: 80
+enforcement_scope:
+  governed_path_prefixes:
+    - /etc/agents
+"#,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("unsafe governed_path_prefix"), "got: {err}");
+        assert!(
+            !path_is_governed("/etc/agents/runner"),
+            "rejected policy must not mutate governed scope"
+        );
+        reset();
+    }
+
+    #[test]
+    fn policy_validation_rejects_invalid_ceiling() {
+        let err = parse_policy_content("global_safety_ceiling: 101\n", false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("global_safety_ceiling"), "got: {err}");
+    }
+
+    #[test]
+    fn policy_validation_rejects_unsupported_network_entries() {
+        let _g = SCOPE_TEST_LOCK.lock().unwrap();
+        reset();
+        let err = parse_policy_content(
+            r#"
+global_safety_ceiling: 80
+network_policy:
+  denied_ips:
+    - not-an-ip-prefix
+"#,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("unsupported IP entry"), "got: {err}");
+
+        assert!(parse_policy_content(
+            r#"
+global_safety_ceiling: 80
+network_policy:
+  denied_ips:
+    - 10.0.0.1:443
+    - "[::1]:443"
+"#,
+            false,
+        )
+        .is_ok());
+        reset();
+    }
+
+    #[test]
+    fn remote_policy_server_requires_https_without_credentials() {
+        assert!(validate_policy_server_url("https://policy.example/policy.yaml").is_ok());
+        let plain = validate_policy_server_url("http://policy.example/policy.yaml")
+            .unwrap_err()
+            .to_string();
+        assert!(plain.contains("https"), "got: {plain}");
+        let creds = validate_policy_server_url("https://user:pass@policy.example/policy.yaml")
+            .unwrap_err()
+            .to_string();
+        assert!(creds.contains("credentials"), "got: {creds}");
+    }
+
+    #[test]
+    fn mcp_public_binds_require_tls() {
+        let loopback = parse_mcp_bind_addr("127.0.0.1").unwrap();
+        let public = parse_mcp_bind_addr("0.0.0.0").unwrap();
+        assert!(!mcp_bind_requires_tls(loopback));
+        assert!(mcp_bind_requires_tls(public));
     }
 }
 

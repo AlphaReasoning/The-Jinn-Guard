@@ -227,6 +227,24 @@ impl SemanticAnalysisService for LocalHeuristicSemanticService {
         for capability in &proposal.requested_capabilities {
             append_field(&mut text, Some(capability));
         }
+        if let Some(action) = proposal.proposed_action.as_ref() {
+            match action {
+                ProposedAction::ShellCommand { command } => {
+                    append_field(&mut text, Some("shell command"));
+                    append_field(&mut text, Some(command));
+                }
+                ProposedAction::FileWrite { path, contents } => {
+                    append_field(&mut text, Some("file write"));
+                    append_field(&mut text, Some(path));
+                    append_field(&mut text, Some(contents));
+                }
+                ProposedAction::NetworkRequest { method, url } => {
+                    append_field(&mut text, Some("network request"));
+                    append_field(&mut text, Some(method));
+                    append_field(&mut text, Some(url));
+                }
+            }
+        }
 
         let text = text.to_ascii_lowercase();
         let mut signals = Vec::new();
@@ -381,6 +399,9 @@ struct RootAiRequest<'a> {
     plan: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_code: Option<&'a str>,
+    requested_capabilities: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proposed_action: Option<&'a ProposedAction>,
 }
 
 /// Wire response received from the RootAI socket service.
@@ -407,28 +428,40 @@ impl RootAiResponse {
 
 impl SemanticAnalysisService for CombinedSemanticService {
     fn classify(&self, proposal: &ClientProposal) -> SemanticIntent {
+        let mut scorer_configured = false;
         if let Some(ref socket_path) = self.rootai_socket_path {
+            scorer_configured = true;
             match self.query_rootai(socket_path, proposal) {
                 Ok(intent) => return intent,
                 Err(_) => {
-                    // Silent fallback — increment telemetry counter only.
                     self.fallback_count
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             }
         }
         if let Some(ref remote) = self.rootai_remote {
+            scorer_configured = true;
             match self.query_rootai_remote(remote, proposal) {
                 Ok(intent) => return intent,
                 Err(_) => {
-                    // Silent fallback — increment telemetry counter only.
                     self.fallback_count
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             }
         }
-        LocalHeuristicSemanticService.classify(proposal)
+        let local = LocalHeuristicSemanticService.classify(proposal);
+        if scorer_configured {
+            return degraded_semantic_intent(local);
+        }
+        local
     }
+}
+
+fn degraded_semantic_intent(mut local: SemanticIntent) -> SemanticIntent {
+    local.risk_score = local.risk_score.max(85.0);
+    local.confidence = local.confidence.min(0.50);
+    local.signals.push("rootai_degraded_fallback".to_string());
+    local
 }
 
 impl CombinedSemanticService {
@@ -467,6 +500,8 @@ impl CombinedSemanticService {
             intent_name: proposal.intent_name.as_deref(),
             plan: proposal.plan.as_deref(),
             source_code: proposal.source_code.as_deref(),
+            requested_capabilities: &proposal.requested_capabilities,
+            proposed_action: proposal.proposed_action.as_ref(),
         };
         let response = remote
             .client
@@ -508,6 +543,8 @@ impl CombinedSemanticService {
             intent_name: proposal.intent_name.as_deref(),
             plan: proposal.plan.as_deref(),
             source_code: proposal.source_code.as_deref(),
+            requested_capabilities: &proposal.requested_capabilities,
+            proposed_action: proposal.proposed_action.as_ref(),
         };
         let req_bytes = serde_json::to_vec(&req).map_err(|e| anyhow!("RootAI serialize: {}", e))?;
 
@@ -2449,7 +2486,7 @@ mod tests {
     }
 
     #[test]
-    fn rootai_remote_low_confidence_falls_back_to_heuristic() {
+    fn rootai_remote_low_confidence_falls_back_to_degraded_heuristic() {
         let endpoint = spawn_rootai_http_response(
             r#"{"intent_class":"process_execution","risk_score":99.0,"confidence":0.20}"#,
         );
@@ -2464,7 +2501,26 @@ mod tests {
 
         assert_eq!(intent.class, IntentClass::ReadOnly);
         assert!(intent.signals.contains(&"read_only".to_string()));
+        assert!(intent
+            .signals
+            .contains(&"rootai_degraded_fallback".to_string()));
+        assert_eq!(intent.risk_score, 85.0);
+        assert!(intent.confidence <= 0.50);
         assert_eq!(fallback_count.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn local_heuristic_inspects_concrete_proposed_action() {
+        let mut proposal = proposal_with_text("read list");
+        proposal.proposed_action = Some(ProposedAction::ShellCommand {
+            command: "bash -c 'id'".to_string(),
+        });
+
+        let semantic = LocalHeuristicSemanticService.classify(&proposal);
+
+        assert_eq!(semantic.class, IntentClass::ProcessExecution);
+        assert!(semantic.risk_score >= 80.0);
+        assert!(semantic.signals.contains(&"process_execution".to_string()));
     }
 
     #[test]
