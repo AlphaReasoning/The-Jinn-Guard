@@ -308,6 +308,31 @@ pub struct ManifestSigner {
     state: Mutex<CheckpointState>,
 }
 
+fn recover_checkpoint_state(manifests_path: &str) -> String {
+    let Ok(file) = fs::File::open(manifests_path) else {
+        return ZERO_HASH.to_string();
+    };
+    use std::io::{BufRead, BufReader};
+    let reader = BufReader::new(file);
+    let mut last_cp_hash = ZERO_HASH.to_string();
+
+    for line in reader.lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(record) = serde_json::from_str::<ManifestRecord>(trimmed) {
+            if let ManifestRecord::Checkpoint { checkpoint, .. } = record {
+                if let Ok(h) = checkpoint_hash(&checkpoint) {
+                    last_cp_hash = h;
+                }
+            }
+        }
+    }
+
+    last_cp_hash
+}
+
 impl ManifestSigner {
     /// Load the runtime key from `key_path` (32-byte seed, lowercase hex) or
     /// generate one on first use and persist it `0600`. Publishes the public key
@@ -338,6 +363,8 @@ impl ManifestSigner {
             checkpoint_interval
         };
 
+        let prev_checkpoint_hash = recover_checkpoint_state(&manifests_path);
+
         Ok(Self {
             signing_key,
             key_id,
@@ -348,7 +375,7 @@ impl ManifestSigner {
             state: Mutex::new(CheckpointState {
                 pending: Vec::new(),
                 first_index: None,
-                prev_checkpoint_hash: ZERO_HASH.to_string(),
+                prev_checkpoint_hash,
             }),
         })
     }
@@ -774,7 +801,7 @@ pub fn verify_manifests(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::governance::AuditLogger;
+    use crate::governance::{AuditLogger, RedactedObservation};
 
     fn unique_path(tag: &str) -> String {
         let pid = std::process::id();
@@ -1049,6 +1076,78 @@ mod tests {
         let after = verify_manifests(&base, None).unwrap();
         assert!(after.ok(), "must still verify after erasure: {after:?}");
         assert_eq!(before.chain_intact, after.chain_intact);
+        cleanup(&base);
+        let _ = fs::remove_file(&key);
+    }
+
+    #[test]
+    fn manifest_signer_recovers_checkpoint_hash_across_restart() {
+        let base = unique_path("restart_checkpoint");
+        cleanup(&base);
+        let key = format!("{base}.key");
+
+        // Phase 1: Initialize ManifestSigner and emit a checkpoint
+        {
+            let signer = ManifestSigner::load_or_generate(&key, &base, false, 1, 2).unwrap();
+            let (obs, intent, assessment, decision) = decision_for(1001);
+            let entry1 = AuditEntry {
+                index: 1,
+                timestamp_secs: 100,
+                prev_hash: "0".repeat(64),
+                observation: RedactedObservation {
+                    pid: obs.pid,
+                    start_time: obs.start_time,
+                    namespace_observed: false,
+                    namespace_pid_inode: None,
+                    namespace_net_inode: None,
+                    socket_peer_verified: false,
+                    observed_at_unix_secs: 100,
+                    subject_pseudonym: "test_sub".to_string(),
+                    pii_ref: "ref1".to_string(),
+                    pii_commitment: "comm1".to_string(),
+                },
+                intent: intent.clone(),
+                assessment: assessment.clone(),
+                decision: decision.clone(),
+                hash: "hash1".to_string(),
+            };
+            let entry2 = AuditEntry {
+                index: 2,
+                timestamp_secs: 101,
+                prev_hash: "hash1".to_string(),
+                observation: RedactedObservation {
+                    pid: obs.pid,
+                    start_time: obs.start_time,
+                    namespace_observed: false,
+                    namespace_pid_inode: None,
+                    namespace_net_inode: None,
+                    socket_peer_verified: false,
+                    observed_at_unix_secs: 101,
+                    subject_pseudonym: "test_sub".to_string(),
+                    pii_ref: "ref2".to_string(),
+                    pii_commitment: "comm2".to_string(),
+                },
+                intent,
+                assessment,
+                decision,
+                hash: "hash2".to_string(),
+            };
+
+            signer.record_entry(&entry1).unwrap();
+            signer.record_entry(&entry2).unwrap();
+        }
+
+        // Phase 2: Simulate restart — load new ManifestSigner instance
+        let signer2 = ManifestSigner::load_or_generate(&key, &base, false, 1, 2).unwrap();
+        let prev_cp_hash = {
+            let st = signer2.state.lock().unwrap();
+            st.prev_checkpoint_hash.clone()
+        };
+        assert_ne!(
+            prev_cp_hash, ZERO_HASH,
+            "Reconstructed prev_checkpoint_hash must not be ZERO_HASH after restart"
+        );
+
         cleanup(&base);
         let _ = fs::remove_file(&key);
     }
