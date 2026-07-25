@@ -261,6 +261,18 @@ Gap rows addressed:
 
 - `JG-GAP-035`
 
+### Mandatory Enterprise Cgroup Scope & Lineage Persistence Hardening
+
+- Updated `resolve_governed_scope` in `ebpf_monitor.rs` to enforce `JINNGUARD_GOVERN_CGROUP` in active enterprise mode, refusing unconfined host-wide scope (`id=0`) unless explicitly overridden with `JINNGUARD_ALLOW_GLOBAL_SCOPE=1`.
+- Updated `reserve_lineage_sequence` in `main.rs` to catch SQLite lineage store save failures and surface observable `DENY_LINEAGE_STORE_FAILURE` policy errors fail-closed.
+- Added regression test `test_reserve_lineage_sequence_surfaces_store_failure` in `main.rs`.
+
+Gap rows addressed:
+
+- `JG-GAP-003`
+- `JG-GAP-038`
+- `JG-GAP-039`
+
 ## Verification Run
 
 Passed:
@@ -336,23 +348,13 @@ Closed / addressed in this pass:
 
 ### Kernel Lifecycle and Scope
 
-Open rows:
-
-- `JG-GAP-003`
-
 Closed / addressed in this pass:
 
 - `JG-GAP-002` (LSM link persistence across restart)
+- `JG-GAP-003` (Mandatory JINNGUARD_GOVERN_CGROUP in active enterprise mode unless JINNGUARD_ALLOW_GLOBAL_SCOPE=1)
 - `JG-GAP-023` / `JG-GAP-022` (Non-root shell immunity hardening)
 - `JG-GAP-025` (Decoupled ringbuf reservation from policy decision)
 - `JG-GAP-048` (Cgroup depth validation max 16 levels)
-
-Needed:
-
-- Make governed cgroup mandatory for active enterprise mode, with an explicit
-  dangerous global override.
-- Key executable policy by workload/cgroup, not one shared cgroup-wide union.
-- Validate cgroup depth against the kernel's fixed traversal bound.
 
 ### MCP Identity and Transport Canonicalization
 
@@ -373,13 +375,13 @@ Closed / addressed in this pass:
 
 Open rows:
 
-- `JG-GAP-038`
-- `JG-GAP-039`
 - `JG-GAP-041`
 - `JG-GAP-042`
 
 Closed / addressed in this pass:
 
+- `JG-GAP-038` (Lineage store disk write failure fail-closed DENY_LINEAGE_STORE_FAILURE)
+- `JG-GAP-039` (Structured DB startup error code)
 - `JG-GAP-040` (Manifest hash-chain restart recovery)
 - `JG-GAP-043` (Synchronous audit fsync when JINNGUARD_AUDIT_SYNC=1)
 

@@ -1071,7 +1071,7 @@ pub struct RegistryData {
 }
 
 pub struct LineageRegistry {
-    db: Arc<Mutex<rusqlite::Connection>>,
+    pub(crate) db: Arc<Mutex<rusqlite::Connection>>,
     /// Legacy JSON path supplied by the caller (kept for backward-compat probing).
     #[allow(dead_code)]
     file_path: String,

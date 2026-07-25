@@ -3201,7 +3201,8 @@ fn reserve_lineage_sequence(
         .map_err(|err| err.to_string())?;
     lineage.last_seen_unix_secs = observation.observed_at_unix_secs;
     lineage.last_sequence = sequence;
-    let _ = reg.save();
+    reg.save()
+        .map_err(|err| format!("DENY_LINEAGE_STORE_FAILURE: {err}"))?;
     Ok(())
 }
 
@@ -3225,7 +3226,9 @@ fn update_lineage_after_decision(
     if !quota_reserved {
         lineage.decisions_seen += 1;
     }
-    let _ = reg.save();
+    if let Err(err) = reg.save() {
+        eprintln!("[lineage] DENY_LINEAGE_STORE_FAILURE for key={lineage_key}: {err}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4311,6 +4314,30 @@ mod sandboxed_shell_execution_tests {
         let env_res = execute_sandboxed_shell_command("env").await;
         assert!(!env_res["stdout"].as_str().unwrap().contains("SECRET_12345"));
         std::env::remove_var("JINNGUARD_SECRET_TEST_TOKEN");
+    }
+
+    #[test]
+    fn test_reserve_lineage_sequence_surfaces_store_failure() {
+        let path = format!("/tmp/jg_lineage_fail_{}", std::process::id());
+        let mut reg = LineageRegistry::load_or_create(&path);
+        let obs = ObservationRecord::from_peer(100, 1000, 1000);
+        let placeholder = lineage_placeholder_assessment("test");
+        let lineage = reg
+            .data
+            .lineages
+            .entry("test_agent".to_string())
+            .or_insert_with(|| AgentLineage::new(&obs, 1, &placeholder));
+        lineage.last_sequence = 1;
+
+        // Force a database execution error by dropping table
+        if let Ok(conn) = reg.db.lock() {
+            let _ = conn.execute("DROP TABLE lineages", []);
+        }
+
+        let res = reserve_lineage_sequence(&mut reg, "test_agent", &obs, 2);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("DENY_LINEAGE_STORE_FAILURE"));
+        let _ = std::fs::remove_file(format!("{path}.sqlite"));
     }
 }
 

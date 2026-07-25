@@ -1127,7 +1127,23 @@ pub mod aya_backend {
                 );
                 Ok(id)
             }
-            _ => Ok(JG_SCOPE_GLOBAL),
+            _ => {
+                // JG-GAP-003: Active enterprise mode requires explicit cgroup scope or JINNGUARD_ALLOW_GLOBAL_SCOPE=1
+                if crate::enterprise_kernel_telemetry_required() {
+                    let allow_global = std::env::var("JINNGUARD_ALLOW_GLOBAL_SCOPE")
+                        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                        .unwrap_or(false);
+                    if !allow_global {
+                        return Err(anyhow!(
+                            "UNCONFINED_GLOBAL_SCOPE: active enterprise mode requires JINNGUARD_GOVERN_CGROUP or explicit JINNGUARD_ALLOW_GLOBAL_SCOPE=1 override"
+                        ));
+                    }
+                }
+                eprintln!(
+                    "[eBPF LSM] WARNING: JINNGUARD_GOVERN_CGROUP is unset. Host-wide global scope (id=0) active."
+                );
+                Ok(JG_SCOPE_GLOBAL)
+            }
         }
     }
 
@@ -1818,6 +1834,25 @@ pub mod aya_backend {
                 .expect_err("overlong basename must not be truncated into BPF map key")
                 .to_string();
             assert!(err.contains("BPF path keys"), "got: {err}");
+        }
+
+        #[test]
+        fn governed_scope_rejects_unconfined_global_in_enterprise_mode() {
+            std::env::remove_var("JINNGUARD_GOVERN_CGROUP");
+            std::env::remove_var("JINNGUARD_ALLOW_GLOBAL_SCOPE");
+            std::env::set_var("JINNGUARD_REQUIRE_ENTERPRISE_LSM", "1");
+            let res = super::resolve_governed_scope();
+            assert!(
+                res.is_err(),
+                "Active enterprise mode without JINNGUARD_GOVERN_CGROUP or JINNGUARD_ALLOW_GLOBAL_SCOPE=1 must fail closed"
+            );
+            std::env::set_var("JINNGUARD_ALLOW_GLOBAL_SCOPE", "1");
+            assert!(
+                super::resolve_governed_scope().is_ok(),
+                "Explicit JINNGUARD_ALLOW_GLOBAL_SCOPE=1 must allow global scope in enterprise mode"
+            );
+            std::env::remove_var("JINNGUARD_REQUIRE_ENTERPRISE_LSM");
+            std::env::remove_var("JINNGUARD_ALLOW_GLOBAL_SCOPE");
         }
     }
 }
