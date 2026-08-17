@@ -66,6 +66,7 @@ name = "stress_bench"
 harness = false
 
 [dev-dependencies]
+tempfile = "3"
 criterion = { version = "0.5", features = ["html_reports"] }
 hmac = "0.13.0"
 sha2 = "0.11.0"

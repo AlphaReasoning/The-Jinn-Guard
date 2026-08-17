@@ -813,3 +813,45 @@ fn test_constrain_mid_risk_agent() {
         "Expected CONSTRAIN or ALLOW for mid-risk agent (risk=65, ceiling=90), got: {resp}"
     );
 }
+
+#[test]
+fn test_sigterm_replay_persistence() {
+    use std::process::Command;
+    use std::process::Stdio;
+    use std::os::unix::net::UnixStream;
+    use std::fs;
+    use tempfile::NamedTempFile;
+    // Create a temporary file for the replay cache
+    let replay_file = NamedTempFile::new().expect("temp replay file");
+    let replay_path = replay_file.path().to_str().unwrap().to_string();
+    // Spawn daemon with required args and env var for persistence
+    let mut child = Command::new(daemon_binary())
+        .args([
+            "--socket-path", "/tmp/jg_test_sigterm.sock",
+            "--lineage-file", "/tmp/jg_test_sigterm.lineage.json",
+            "--audit-log", "/tmp/jg_test_sigterm.audit.log",
+            "--policy-file", "/tmp/jg_test_sigterm.policy.yaml",
+            "--secret-file", "/tmp/jg_test_sigterm.secret",
+        ])
+        .env("JINNGUARD_REPLAY_PERSIST", &replay_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn daemon");
+    // Give daemon time to start and create socket
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    // Send a simple allowed request to populate replay cache
+    let socket_path = "/tmp/jg_test_sigterm.sock";
+    let packet = build_packet(next_seq(), "read_file", Some("test_agent"), 5.0, None, None);
+    let mut stream = UnixStream::connect(socket_path).expect("connect daemon");
+    stream.write_all(&packet).expect("write packet");
+    stream.flush().expect("flush");
+    let _ = read_response(&mut stream);
+    // Send SIGTERM to daemon
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    // Wait for daemon to exit
+    let _ = child.wait();
+    // Verify replay file exists and contains JSON data
+    let contents = fs::read_to_string(&replay_path).expect("read replay file");
+    assert!(contents.contains("seen"), "replay file should contain seen entries");
+}

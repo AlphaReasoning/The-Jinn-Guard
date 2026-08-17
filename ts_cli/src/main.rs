@@ -993,6 +993,7 @@ const MAX_REPLAY_ENTRIES: usize = 1 << 20;
 /// `(agent, sequence_counter)` pairs so a replayed proposal is rejected, while
 /// capping memory so a long-lived — or authenticated-but-hostile — client cannot
 /// grow it without bound. At capacity the oldest nonce is evicted (FIFO).
+#[derive(Debug, Serialize, Deserialize)]
 struct ReplayGuard {
     seen: HashSet<(String, u64)>,
     order: std::collections::VecDeque<(String, u64)>,
@@ -1000,6 +1001,29 @@ struct ReplayGuard {
 }
 
 impl ReplayGuard {
+    fn load_or_default(path: &std::path::Path, cap: usize) -> Self {
+        if path.exists() {
+            match std::fs::read_to_string(path) {
+                Ok(data) => match serde_json::from_str::<Self>(&data) {
+                    Ok(mut guard) => {
+                        guard.cap = cap.max(1);
+                        guard
+                    }
+                    Err(_) => Self::with_capacity(cap),
+                },
+                Err(_) => Self::with_capacity(cap),
+            }
+        } else {
+            Self::with_capacity(cap)
+        }
+    }
+
+    #[allow(dead_code)]
+    fn save_to_path(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let json = serde_json::to_string(self).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        std::fs::write(path, json)
+    }
+
     fn with_capacity(cap: usize) -> Self {
         Self {
             seen: HashSet::new(),
@@ -4480,7 +4504,15 @@ agent_nodes:
             telemetry_store,
             admission_keys: Arc::new(super::AdmissionKeyset::new(secret.to_vec(), None).unwrap()),
             agent_secrets: Arc::new(super::AgentSecretStore::empty()),
-            nonce_store: Arc::new(Mutex::new(ReplayGuard::with_capacity(MAX_REPLAY_ENTRIES))),
+            nonce_store: {
+            let path_opt = std::env::var("JINNGUARD_REPLAY_PERSIST").ok();
+            let guard = if let Some(p) = &path_opt {
+                ReplayGuard::load_or_default(std::path::Path::new(p), MAX_REPLAY_ENTRIES)
+            } else {
+                ReplayGuard::with_capacity(MAX_REPLAY_ENTRIES)
+            };
+            Arc::new(Mutex::new(guard))
+        },
             semantic_service: Arc::new(CombinedSemanticService {
                 rootai_socket_path: None,
                 rootai_remote: None,
@@ -6010,8 +6042,15 @@ async fn run() -> Result<()> {
         eprintln!("[audit] boot marker skipped: {err:#}");
     }
     let telemetry_store: TelemetryStore = Arc::new(Mutex::new(TelemetryStoreData::default()));
-    let nonce_store: Arc<Mutex<ReplayGuard>> =
-        Arc::new(Mutex::new(ReplayGuard::with_capacity(MAX_REPLAY_ENTRIES)));
+    let nonce_store: Arc<Mutex<ReplayGuard>> = {
+        let path_opt = std::env::var("JINNGUARD_REPLAY_PERSIST").ok();
+        let guard = if let Some(p) = &path_opt {
+            ReplayGuard::load_or_default(std::path::Path::new(p), MAX_REPLAY_ENTRIES)
+        } else {
+            ReplayGuard::with_capacity(MAX_REPLAY_ENTRIES)
+        };
+        Arc::new(Mutex::new(guard))
+    };
     let rootai_remote = match (
         args.rootai_url.clone(),
         args.rootai_tls_cert.clone(),
