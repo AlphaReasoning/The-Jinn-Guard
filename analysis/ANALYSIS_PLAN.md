@@ -17,20 +17,20 @@ Recommended approach: run a claim-to-evidence analysis across kernel enforcement
 12. Phase 5: Final deliverables. Generate a concise executive memo plus technical appendix with evidence links, residual risks, and recommended claim language.
 
 **Relevant files**
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/README.md — primary claim surface and terminology to normalize.
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/SECURITY_ARCHITECTURE.md — enforcement model, trust boundaries, and audit architecture.
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/THREAT_MODEL.md — threat assumptions, residual risks, and caveats baseline.
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/DEPUTY_GOVERNANCE.md — confused-deputy controls and delegated-action assumptions.
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/ts_cli/src/main.rs — runtime gate chain, decision orchestration, and Z3 invocation points.
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/ts_cli/src/governance.rs — semantic classifier, audit ledger, chain verification, and privacy controls.
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/ts_checker/src/lib.rs — SMT constraint model and solver semantics.
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/bpf/lsm/ — kernel enforcement hooks and static policy map behavior.
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/ts_cli/tests/kernel_lsm.rs — kernel-plane enforcement verification.
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/ts_cli/tests/swarm_attack.rs — adversarial governance-path validation.
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/RELEASE_INTEGRITY.md — release verification procedure.
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/.github/workflows/release.yml — provenance generation workflow.
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/scripts/rebuild_and_compare_release.sh — reproducible build validation path.
-- /Users/levent.ozparlak/Projects/z3eval/The-Jinn-Guard/scripts/run_professor_validation.sh — staged system validation entrypoint.
+- README.md — primary claim surface and terminology to normalize.
+- SECURITY_ARCHITECTURE.md — enforcement model, trust boundaries, and audit architecture.
+- THREAT_MODEL.md — threat assumptions, residual risks, and caveats baseline.
+- DEPUTY_GOVERNANCE.md — confused-deputy controls and delegated-action assumptions.
+- ts_cli/src/main.rs — runtime gate chain, decision orchestration, and Z3 invocation points.
+- ts_cli/src/governance.rs — semantic classifier, audit ledger, chain verification, and privacy controls.
+- ts_checker/src/lib.rs — SMT constraint model and solver semantics.
+- bpf/lsm/ — kernel enforcement hooks and static policy map behavior.
+- ts_cli/tests/kernel_lsm.rs — kernel-plane enforcement verification.
+- ts_cli/tests/swarm_attack.rs — adversarial governance-path validation.
+- RELEASE_INTEGRITY.md — release verification procedure.
+- .github/workflows/release.yml — provenance generation workflow.
+- scripts/rebuild_and_compare_release.sh — reproducible build validation path.
+- scripts/run_professor_validation.sh — staged system validation entrypoint.
 
 **Verification**
 1. Build a claim-evidence table where each claim has at least one code reference and one runtime or test artifact.
