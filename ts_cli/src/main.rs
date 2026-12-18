@@ -15,6 +15,7 @@ pub mod fleet_policy;
 pub mod governance;
 pub mod mcp_gateway;
 pub mod metrics;
+pub mod output_redaction;
 pub mod provenance_manifest;
 pub mod system_immunity;
 
@@ -26,6 +27,7 @@ use governance::{
     ObservationRecord, PolicyDecision, PolicyGeneration, ProposedAction, RiskAssessment,
     RootAiRemote, SemanticAnalysisService, SemanticIntent,
 };
+use output_redaction::redact_output_string;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -1201,28 +1203,6 @@ async fn execute_broker_action(action: &ProposedAction) -> serde_json::Value {
             }
         }
     }
-}
-
-fn redact_output_string(s: &str) -> String {
-    let mut text = s.to_string();
-    let keywords = [
-        "ghp_",
-        "AKIA",
-        "sk-",
-        "-----BEGIN PRIVATE KEY-----",
-        "bearer ",
-    ];
-    for kw in keywords {
-        if let Some(pos) = text.find(kw) {
-            let end = text[pos..]
-                .find(|c: char| c.is_whitespace() || c == '"' || c == '\n' || c == '\'')
-                .map(|len| pos + len)
-                .unwrap_or(text.len());
-            let target = &text[pos..end];
-            text = text.replace(target, "[REDACTED_SECRET]");
-        }
-    }
-    text
 }
 
 fn parse_socket_mode(raw: &str) -> Result<u32> {
