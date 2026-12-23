@@ -2,7 +2,7 @@
 name = "ts_wire"
 version = "0.1.0"
 edition = "2021"
-license = "Apache-2.0"
+license = "PolyForm-Noncommercial-1.0.0"
 publish = false
 description = "Pure, panic-free decoders for the Jinn Guard wire protocol (frame + signed envelope) — the externally reachable attack surface, isolated so it can be fuzzed."
 

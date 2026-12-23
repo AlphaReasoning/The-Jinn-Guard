@@ -215,7 +215,7 @@ Kernel Layer (eBPF)
 
 ## 🏢 Fleet & Enterprise
 
-This repository is the **open-core, single-node** Jinn Guard: one host, local
+This repository is the **source-available, single-node** Jinn Guard: one host, local
 `policy.yaml`, governed by the kernel. It is fully functional standalone.
 
 Running Jinn Guard across **many hosts under one signed policy** — a control
@@ -811,3 +811,11 @@ register and release claim boundary.
 | Gap | Effort |
 |---|---|
 | Multi-distribution / multi-kernel validation matrix (Debian 13/6.12 + Ubuntu 24.04/6.17 + AlmaLinux 9/5.14 done; broaden coverage over time) | Medium |
+
+---
+
+## License
+
+Jinn Guard is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE) (`PolyForm-Noncommercial-1.0.0`): free to read, use, modify and share for noncommercial purposes, with credit kept through the `Required Notice` line in [`LICENSE`](LICENSE). Commercial use needs a commercial license, available from support@alphareasoning.fly.
+
+Versions up to and including commit `5b546d0` (tag `apache-2.0-final`) remain available under Apache-2.0. The eBPF programs in [`bpf/`](bpf/) stay GPL-2.0, as their SPDX headers say, because the kernel requires a GPL-compatible license to load them. See [`NOTICE`](NOTICE) for details. Third-party code and dependencies keep their own licenses.

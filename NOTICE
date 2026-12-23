@@ -1,0 +1,27 @@
+Jinn Guard
+Copyright (c) 2026 AlphaReasoning (https://jinnguard.alphareasoning.fly)
+
+Licensing history
+-----------------
+
+Versions up to and including commit 5b546d0 (tag `apache-2.0-final`,
+"Merge pull request #67 from AlphaReasoning/fix/output-redaction-leaks")
+were released under the Apache License 2.0 and remain available under it.
+Earlier tags v1.0.0-rc1 through v1.0.0-rc5 fall in that range.
+
+All later versions are licensed under the PolyForm Noncommercial License
+1.0.0 (SPDX: PolyForm-Noncommercial-1.0.0); see LICENSE. You may read, use,
+modify and share them for noncommercial purposes, keeping the Required
+Notice line from LICENSE. Commercial use needs a separate license.
+
+Commercial licenses: support@alphareasoning.fly
+
+Exceptions
+----------
+
+The eBPF programs and headers in bpf/ are licensed under GPL-2.0, as each
+file's SPDX-License-Identifier header states. The Linux kernel requires a
+GPL-compatible license for these programs to load, so the change above does
+not apply to them. bpf/vmlinux.h is generated from the Linux kernel.
+
+Third-party code and dependencies keep their own licenses.
