@@ -150,7 +150,7 @@ jobs:
         run: cargo test -p ts_cli --features enterprise --test kernel_lsm --no-run 2>&1
 
   # ─────────────────────────────────────────────────────────────────────────────
-  # Job 2b: Fleet feature gate (open-core enterprise client)
+  # Job 2b: Fleet feature gate (enterprise client in the source-available core)
   # The signed-bundle client (`--fleet-policy-url`) compiles only with the
   # `fleet` feature (off by default). The other jobs build feature-off; this one
   # guarantees the gated code still compiles, lints, and that the accept/reject

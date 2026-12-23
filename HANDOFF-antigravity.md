@@ -72,7 +72,7 @@ gh pr create --base main --head redteam-verify --title "..." --body "see RED_TEA
 
 ## Hard constraints (do not violate)
 - **Never** commit private material to the public repo: `gtm/`, `paper/`, control-plane
-  server/fleet ops, `/etc/jinnguard/fleet.key`. Open-core split: public core vs private
+  server/fleet ops, `/etc/jinnguard/fleet.key`. Source-available core split: public core vs private
   `jinn-guard-enterprise`.
 - **Never reintroduce desktop lockout.** Anti-lockout is load-bearing (see JG-RT-032b).
 - Fail-closed is the ethos: prefer deny/panic over a predictable/permissive default.

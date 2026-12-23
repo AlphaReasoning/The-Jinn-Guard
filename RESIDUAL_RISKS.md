@@ -28,7 +28,7 @@ The current public claim should remain:
 - "validated research prototype / controlled-pilot MVP"
 - "not independently audited"
 - "kernel-enforced for governed cgroups on validated kernels"
-- "open-core public agent; private fleet control plane is not in this repo"
+- "source-available public agent; private fleet control plane is not in this repo"
 
 Do not claim enterprise GA or independent audit completion until RR-001 is
 closed.

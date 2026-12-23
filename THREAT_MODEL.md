@@ -23,7 +23,7 @@ the code and, where possible, to an automated test or a live validation result.
 ## 1. System overview and trust boundaries
 
 > For the structural view — components, module/crate layout, data-flow diagrams,
-> the open-core boundary, and the full trust-boundary table — see the companion
+> the source-available core boundary, and the full trust-boundary table — see the companion
 > [`SECURITY_ARCHITECTURE.md`](SECURITY_ARCHITECTURE.md). This section summarizes
 > the boundaries that the threat analysis below depends on.
 

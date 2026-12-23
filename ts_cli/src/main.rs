@@ -209,11 +209,11 @@ struct CliArgs {
     /// Policy refresh interval in seconds
     #[arg(long, default_value_t = 60)]
     policy_refresh_secs: u64,
-    /// Signed fleet-policy bundle URL (open-core integration hook). The daemon
+    /// Signed fleet-policy bundle URL (source-available core integration hook). The daemon
     /// pulls a signed, versioned `PolicyBundle`, verifies its HMAC-SHA256
     /// signature, enforces rollback protection, and hot-reloads it. The bundle
     /// *server* (the fleet control plane) is external and pluggable — it is
-    /// deliberately not part of this open agent; this flag is the stable
+    /// deliberately not part of this source-available agent; this flag is the stable
     /// integration point a fleet manager connects to. Compiled only with the
     /// `fleet` feature (part of the `enterprise` build).
     #[cfg(feature = "fleet")]
@@ -6236,12 +6236,12 @@ async fn run() -> Result<()> {
         }
     }
 
-    // ── Optional: SIGNED fleet-policy bundle refresh (open-core hook) ─────────
+    // ── Optional: SIGNED fleet-policy bundle refresh (source-available core hook) ─────────
     // The daemon pulls a signed, versioned `PolicyBundle` from an external fleet
     // control plane, verifies its HMAC-SHA256 signature against the fleet key,
     // enforces rollback protection (the version must never regress), and
     // hot-reloads. The control-plane *server* is intentionally NOT part of this
-    // open agent — this loop is the stable integration point a (commercial)
+    // source-available agent — this loop is the stable integration point a (commercial)
     // fleet manager plugs into by speaking the bundle protocol. Every failure
     // path keeps the current policy (fail-safe): a bad signature, a regressed
     // version, an unreachable server, or unparseable content never weakens or

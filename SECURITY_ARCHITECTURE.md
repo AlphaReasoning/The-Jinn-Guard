@@ -117,7 +117,7 @@ escape"](THREAT_MODEL.md).
 | B5 | cgroup scope | Operator session + system services | Governed agent cgroup subtree | Subtree match (`bpf_get_current_ancestor_cgroup_id`); unsheddable (#49) |
 | B6 | HMAC / fleet keys | Root-owned key files / keyring | The agent | File-perm + optional capability drop after load |
 | B7 | Audit PII | Operator (holds pseudonym salt) | Anyone reading the chain | PII kept out of the chain; erasable store + crypto-shredding (#61) |
-| B8 | Open-core boundary | Private `jinn-guard-enterprise` repo | Public repo / adopters | Control-plane server & fleet ops are **not** in this repo |
+| B8 | Source-available core boundary | Private `jinn-guard-enterprise` repo | Public repo / adopters | Control-plane server & fleet ops are **not** in this repo |
 
 **The operator is trusted and is, by explicit design, never subject to kernel
 denial.** Enforcement is confined to the governed cgroup; every other task —
@@ -209,7 +209,7 @@ erasure (Art. 17). Full model in [`THREAT_MODEL.md` §12](THREAT_MODEL.md).
 
 ---
 
-## 7. Open-core boundary (B8)
+## 7. Source-available core boundary (B8)
 
 The public repository is the **single-node enforcement core**. The multi-node
 control plane that issues signed policy bundles, the fleet operations, and the

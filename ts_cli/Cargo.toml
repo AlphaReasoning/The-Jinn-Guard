@@ -47,7 +47,7 @@ aya = { version = "0.13", optional = true }
 default = []
 kernel_telemetry = ["aya"]
 # Signed fleet-policy client (pull + HMAC-verify + hot-reload a central bundle).
-# Off by default: the open-core build is single-node. The control-plane *server*
+# Off by default: the source-available core build is single-node. The control-plane *server*
 # is not in this repo; this flag only compiles the client integration hook.
 fleet = []
 # Umbrella for the commercial build — turns on every enterprise integration.

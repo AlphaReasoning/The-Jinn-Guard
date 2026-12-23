@@ -1,7 +1,7 @@
 # Jinn Guard Break-It Challenge
 
 Jinn Guard is ready for external, good-faith attempts to break the public
-open-core enforcement stack. This challenge is an invitation to test the claims
+source-available enforcement stack. This challenge is an invitation to test the claims
 in this repository, find concrete weaknesses, and report them privately first.
 
 This is not a bug bounty program. There is no promised payment. Valid reports

@@ -13,7 +13,7 @@ every version below links back to it rather than restating scope.
 >
 > Jinn Guard is a kernel-anchored governance layer for AI agents — a BPF-LSM
 > enforcement floor that stays in control even when the agent, the model, or the
-> userspace policy engine does not. We think the public open-core stack holds up.
+> userspace policy engine does not. We think the public source-available stack holds up.
 > We would like you to prove us wrong.
 >
 > **This is an open, good-faith invitation to break it.** Not a bug bounty — no
@@ -62,7 +62,7 @@ every version below links back to it rather than restating scope.
 
 > **Show HN: Break our kernel-anchored AI-agent firewall (BPF-LSM)**
 >
-> Jinn Guard is an open-core governance layer for AI agents. The premise: the
+> Jinn Guard is a source-available governance layer for AI agents. The premise: the
 > model will eventually be talked into doing the wrong thing, and the userspace
 > policy engine can be bypassed — so the last line of defense has to live in the
 > kernel. We enforce a default-deny floor with BPF-LSM hooks (exec, socket, fs,

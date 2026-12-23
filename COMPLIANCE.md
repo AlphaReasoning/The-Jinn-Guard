@@ -3,7 +3,7 @@
 **Status:** self-assessed control mapping — **not a certification, attestation, or
 legal advice.**
 **Primary target framework:** SOC 2 Type II (AICPA Trust Services Criteria).
-**Last reviewed:** 2026-07-05. **Applies to:** the public open-core enforcement
+**Last reviewed:** 2026-07-05. **Applies to:** the public source-available enforcement
 stack at `AlphaReasoning/The-Jinn-Guard` (`main`).
 
 ---
@@ -53,7 +53,7 @@ mapping below through this lens.
 |---|---|
 | **Jinn Guard (this product)** | Enforcement floor, access-control decisions, tamper-evident audit trail, decision determinism, supply-chain integrity of the released artifact, security documentation. |
 | **Deploying organization** (customer / operator) | The environment it runs in, identity provider, key custody, network, backups, personnel, incident response *as operated*, and the policies that make the above auditable. |
-| **AlphaReasoning** (vendor / service org) | If it operates the private control plane as a service: the ISMS, the SOC 2/ISO audit engagement, vendor management, SDLC governance, and the monitoring window. The private control plane is **out of scope of this public repo** (see [open-core boundary](README.md)). |
+| **AlphaReasoning** (vendor / service org) | If it operates the private control plane as a service: the ISMS, the SOC 2/ISO audit engagement, vendor management, SDLC governance, and the monitoring window. The private control plane is **out of scope of this public repo** (see [source-available core boundary](README.md)). |
 
 ---
 
