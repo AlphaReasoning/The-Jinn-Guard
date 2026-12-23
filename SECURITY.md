@@ -15,7 +15,7 @@ vulnerability.
 
 - **Preferred:** open a private report via GitHub Security Advisories →
   [Report a vulnerability](https://github.com/AlphaReasoning/The-Jinn-Guard/security/advisories/new)
-- **Email:** `security@alpha-reasoning.org` *(update to your monitored address)*
+- **Email:** `safety@alphareasoning.fly`
 
 Please include: affected version/commit, environment (distro + kernel), a
 description of the issue and its impact, and reproduction steps or a proof of
