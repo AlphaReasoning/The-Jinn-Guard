@@ -14,7 +14,9 @@ requires root/CAP_BPF, a BPF-LSM-enabled boot configuration, and installed kerne
 objects.
 
 The public GitHub presence is coherent and usable for outreach: the repo is public,
-unarchived, Apache-2.0 licensed, security-policy linked, and already framed around
+unarchived, source-available under the PolyForm Noncommercial License 1.0.0 (free
+for noncommercial use with credit; commercial licenses via
+support@alphareasoning.fly), security-policy linked, and already framed around
 a break-it challenge, a demo, and reproducible verification. The main public risk
 is claim calibration. Outreach should say "validated research prototype" and
 "bounded SMT invariant checks," not "audited enterprise product" or broad "formal
@@ -67,7 +69,7 @@ Checked through the public GitHub page and repository metadata on 2026-07-06.
 | Archived | No. |
 | Default branch | `main`. |
 | Repo framing | "Kernel-aware agent governance daemon. Tamper-evident hash-chained audit ledger, BPF-LSM enforcement, Z3-backed policy checks. Research prototype." |
-| License | Apache-2.0. |
+| License | PolyForm Noncommercial 1.0.0: source-available, free for noncommercial use with credit; commercial licenses via support@alphareasoning.fly. Code up to tag `apache-2.0-final` remains available under Apache-2.0; `bpf/` is GPL-2.0. |
 | Security policy | Present and linked. |
 | Public traction indicators | 6 stars, 0 forks, 1 issue, 0 pull requests, 233 commits, 5 tags, 0 packages. |
 | Language mix | Rust 82.0%, Python 9.9%, Shell 7.6%, Other 0.5%. |
@@ -103,7 +105,7 @@ Lead with:
 - A Linux kernel-backed enforcement floor for governed AI-agent processes.
 - Reproducible tests and a public break-it challenge.
 - Tamper-evident and now signed action-provenance direction.
-- A clear open-core boundary: public single-node enforcement core, separate
+- A clear source-available core boundary: public single-node enforcement core, separate
   enterprise fleet/control-plane layer.
 
 Avoid:
@@ -116,6 +118,6 @@ Avoid:
 
 Best short label:
 
-> Jinn Guard is a validated open-core prototype for OS-level AI-agent governance:
+> Jinn Guard is a validated source-available prototype for OS-level AI-agent governance:
 > a deterministic BPF-LSM kernel floor, a signed user-space decision path, bounded
 > Z3 policy checks, and a tamper-evident action ledger.

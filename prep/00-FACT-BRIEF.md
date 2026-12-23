@@ -371,7 +371,7 @@ it is the authoritative claim boundary (`RESIDUAL_RISKS.md`, RR-001):
 
 > "validated research prototype / controlled-pilot MVP" · "not independently
 > audited" · "kernel-enforced for governed cgroups on validated kernels" ·
-> "open-core public agent; private fleet control plane is not in this repo"
+> "source-available public agent; private fleet control plane is not in this repo"
 
 **RR-001 is open: there is no independent third-party security audit yet.** If
 someone asks "who audited this," the true answer is: *no external auditor yet —
@@ -379,10 +379,12 @@ what exists is structured self-review, internal red-team batches, CI gates, and
 reproducible real-kernel validation evidence you can re-run yourself.* Commissioning
 that audit is the headline open item. Do not imply it's done.
 
-**Open-core boundary.** The public repo is the single-node agent + kernel floor,
-Apache-2.0, fully functional standalone. The multi-host fleet control-plane
+**Source-available core boundary.** The public repo is the single-node agent + kernel floor,
+source-available under PolyForm Noncommercial 1.0.0 (free for noncommercial use
+with credit; commercial licenses via support@alphareasoning.fly; `bpf/` is
+GPL-2.0), fully functional standalone. The multi-host fleet control-plane
 *server* is a separate private layer. Don't demo or promise the fleet server as if
-it's in the open repo.
+it's in the public repo.
 
 ---
 
@@ -457,8 +459,10 @@ asks.
 10. **"Is this in production anywhere?"** It's a validated prototype / controlled-
     pilot MVP, not GA. Be precise; don't inflate a pilot into a customer base.
 
-11. **"What's open-source vs paid?"** Single-node agent + kernel floor is
-    open-core Apache-2.0 and standalone-functional. Multi-host fleet control plane
+11. **"What's source-available vs paid?"** Single-node agent + kernel floor is
+    source-available under PolyForm Noncommercial 1.0.0 (free for noncommercial
+    use with credit; commercial licenses via support@alphareasoning.fly) and
+    standalone-functional. Multi-host fleet control plane
     is the private/enterprise layer.
 
 12. **"Can I break it?"** Please do — there's a public Break-It Challenge

@@ -1,7 +1,8 @@
-# Jinn Guard — Open-Core Boundary
+# Jinn Guard — Source-Available Core Boundary
 
-**Purpose:** one authoritative line between what is **public open core** (Apache-2.0,
-free, forkable, trust-building) and what is **private enterprise** (commercial, the
+**Purpose:** one authoritative line between what is **public source-available core**
+(PolyForm Noncommercial 1.0.0: source-available, free for noncommercial use with
+credit; commercial licenses via support@alphareasoning.fly; trust-building) and what is **private enterprise** (commercial, the
 moat). Consult this before moving any code across the line, before a design-partner
 demo, and before every release.
 
@@ -29,7 +30,7 @@ hidden, it does not belong on the private side — it belongs in the threat mode
 
 ## 2. The boundary
 
-### ✅ Public open core — Apache-2.0, in `AlphaReasoning/The-Jinn-Guard`
+### ✅ Public source-available core — PolyForm Noncommercial 1.0.0, in `AlphaReasoning/The-Jinn-Guard`
 
 Everything needed to **run, verify, and trust** a single-node deployment.
 
@@ -38,7 +39,7 @@ Everything needed to **run, verify, and trust** a single-node deployment.
 | `ts_cli` | The governance daemon — gate chain, policy engine, enforcement |
 | `ts_checker` | The Z3/SMT invariant verifier (pure, deterministic) |
 | `ts_wire` | Wire protocol, signed envelope, HMAC, replay defense |
-| `bpf/lsm/` | The BPF-LSM enforcement hooks (exec/socket/fs/cgroup floors) |
+| `bpf/lsm/` | The BPF-LSM enforcement hooks (exec/socket/fs/cgroup floors); GPL-2.0 |
 | `scripts/validate/` | The reproducible "verify-it-yourself" harness |
 | Single-node policy, audit log, metrics, provenance manifests | The full local control surface |
 | All security docs | `THREAT_MODEL`, `SECURITY_ARCHITECTURE`, `OWASP-MAPPING`, `SECURITY.md`, `COMPLIANCE.md`, runbook |
@@ -60,14 +61,14 @@ Everything about **operating a fleet** and **running it as a business**.
 | `gtm/`, `paper/`, `INTEGRATION.md`, `ARTICLE-*` | Go-to-market, research narrative, partner integration | Business/IP material — **never** on the public side |
 
 **Why private:** this is where the value concentrates and where the license *does*
-protect you. A forker of the open core still has to build all of this.
+protect you. A forker of the public core still has to build all of this.
 
 ---
 
 ## 3. Rules for the line
 
 1. **A capability may cross public → private, never the reverse silently.** Anything
-   already published under Apache-2.0 is forkable forever; moving it "private" only
+   already published under Apache-2.0 (code up to tag `apache-2.0-final`) is forkable forever; moving it "private" only
    affects *future* code, and only if copyright is owned (see the licensing plan +
    CLA). Assume public = permanent.
 2. **The public core must stay independently runnable and verifiable** without any
@@ -88,7 +89,7 @@ protect you. A forker of the open core still has to build all of this.
 
 | Side | Protected by |
 |---|---|
-| Public core | **Trademark** (fork must rename), attribution, your credibility — *not* secrecy |
+| Public core | **PolyForm Noncommercial license** (commercial licenses via support@alphareasoning.fly), **Trademark** (fork must rename), attribution, your credibility — *not* secrecy |
 | Private enterprise | **Being private** + commercial license + operational complexity |
 | Both | The non-forkable moat: audit, red-team history, validation, hosted service, authorship |
 

@@ -1,7 +1,7 @@
 # Jinn Guard: One-Page Cold Outreach Brief
 
 Date: 2026-07-06
-Status: Public open-core repository; validated research prototype / controlled-pilot MVP
+Status: Public source-available repository; validated research prototype / controlled-pilot MVP
 Repository: https://github.com/AlphaReasoning/The-Jinn-Guard
 
 ## Short Version
@@ -50,7 +50,9 @@ On 2026-07-06, the available local checks passed:
 
 The GitHub repository is public and unarchived on `main`. The public page presents
 Jinn Guard as a "Kernel-aware agent governance daemon" with tamper-evident audit,
-BPF-LSM enforcement, and Z3-backed policy checks. It shows Apache-2.0 licensing,
+BPF-LSM enforcement, and Z3-backed policy checks. It shows PolyForm Noncommercial
+1.0.0 licensing (source-available, free for noncommercial use with credit;
+commercial licenses via support@alphareasoning.fly),
 a security policy, a break-it challenge, demo/validation instructions, 6 stars,
 0 forks, 5 tags, and a Rust-led language mix.
 
@@ -71,7 +73,7 @@ supported Linux hosts with BPF-LSM, not Windows or macOS.
 ## Suggested Story Angles
 
 - "Beyond prompt filters: putting AI-agent governance in the Linux kernel."
-- "The open-source project asking researchers to break its agent security floor."
+- "The source-available project asking researchers to break its agent security floor."
 - "Tamper-evident audit trails for autonomous agent actions."
 - "A practical OS-level answer to agent tool misuse, MCP risk, and runtime AI
   governance."
@@ -83,4 +85,4 @@ angle: instead of only asking the model not to misuse tools, it adds a Linux
 kernel-backed enforcement floor and tamper-evident action ledger underneath
 autonomous agents. The public repo includes reproducible validation scripts, a
 break-it challenge, and clear claim boundaries. That makes it a useful story for
-editors covering agent security, open-source infrastructure, or AI governance.
+editors covering agent security, source-available infrastructure, or AI governance.

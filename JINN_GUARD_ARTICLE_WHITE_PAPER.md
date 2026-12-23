@@ -12,7 +12,7 @@ changes the security problem. A prompt filter can influence what an agent says o
 plans, but it does not by itself stop a process from opening a socket, writing a
 file, executing an interpreter, or asking a privileged service to act on its behalf.
 
-Jinn Guard is an open-core research prototype that treats AI-agent governance as a
+Jinn Guard is a source-available research prototype that treats AI-agent governance as a
 runtime enforcement problem. It combines a signed user-space proposal path with a
 deterministic Linux kernel floor built on eBPF-LSM. The user-space daemon evaluates
 identity, intent, replay order, quota, risk, and bounded Z3 SMT invariants before
@@ -183,10 +183,12 @@ treating kernel-enforcement claims as independently verified.
 ## 8. Public Repository Situation
 
 The public GitHub repository is already organized for external evaluation. It is
-public, unarchived, Apache-2.0 licensed, and has a linked security policy. The
+public, unarchived, source-available under the PolyForm Noncommercial License 1.0.0
+(free for noncommercial use with credit; commercial licenses via
+support@alphareasoning.fly), and has a linked security policy. The
 README presents a break-it challenge, a demo path, benchmark numbers, validation
 commands, security architecture, threat model, residual risks, platform support,
-and an open-core boundary.
+and a source-available core boundary.
 
 As of the public page checked on 2026-07-06, the repository shows modest early
 traction: 6 stars, 0 forks, 1 issue, 0 pull requests, 233 commits, and 5 tags.
@@ -252,7 +254,7 @@ organizations are acquiring runtime controls. Prompt-layer safety is necessary b
 not enough. The next security fight is over what happens when an agent can actually
 act.
 
-Jinn Guard is a concrete open-source artifact in that fight. It is small enough to
+Jinn Guard is a concrete source-available artifact in that fight. It is small enough to
 inspect, serious enough to test, and honest enough to publish its own residual risk
 register. It is not claiming to solve all agent security. It is trying to establish
 a missing floor: if an AI agent can touch the operating system, the operating system
@@ -262,7 +264,7 @@ verifiable trail.
 That is the public-interest version of the project. The commercial version, if it
 develops, is clearer still: regulated organizations deploying autonomous agents
 will need enforceable action boundaries and auditor-readable evidence. Jinn Guard
-is building the open core of that control plane.
+is building the source-available core of that control plane.
 
 ## 12. Suggested Pull Quote
 

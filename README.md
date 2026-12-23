@@ -252,7 +252,7 @@ repo — happy to talk.
 | **eBPF telemetry** | Kernel-level visibility into execve, file open, network connect, and capability checks — correlated with governance decisions. |
 
 > **Architecture & trust boundaries:** [`SECURITY_ARCHITECTURE.md`](SECURITY_ARCHITECTURE.md)
-> (components, data flow, the two enforcement planes, the open-core boundary).
+> (components, data flow, the two enforcement planes, the source-available core boundary).
 > **Adversary model & threat→mitigation evidence:** [`THREAT_MODEL.md`](THREAT_MODEL.md).
 
 ---

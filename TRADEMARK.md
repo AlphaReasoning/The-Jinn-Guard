@@ -3,10 +3,14 @@
 The **Jinn Guard** name and logo are trademarks of AlphaReasoning
 (the "Marks"). This policy explains how you may — and may not — use them.
 
-The *software* in this repository is licensed under **Apache-2.0**. **A software
-license is not a trademark license.** You get broad rights to use, modify, and
+The *software* in this repository is **source-available** under the **PolyForm
+Noncommercial License 1.0.0**: free for noncommercial use with credit; commercial
+licenses via support@alphareasoning.fly (see [`LICENSE`](LICENSE) and
+[`NOTICE`](NOTICE)). Code up to and including tag `apache-2.0-final` remains
+available under Apache-2.0, and the eBPF programs in `bpf/` are GPL-2.0. **A software
+license is not a trademark license.** You get the rights those licenses give to use, modify, and
 redistribute the *code*; you do **not** get rights to use the *Marks* except as
-described below. This is standard practice for open-source projects (see Rust,
+described below. This is standard practice for software projects (see Rust,
 Kubernetes, Grafana, GitLab) and it protects users from confusion about what is,
 and isn't, official Jinn Guard.
 
@@ -33,7 +37,10 @@ and isn't, official Jinn Guard.
 
 ## Forks and redistribution
 
-You are free to fork the Apache-2.0 code. If you distribute a modified version,
+Code up to and including tag `apache-2.0-final` may be forked under Apache-2.0.
+Later versions may be forked under the PolyForm Noncommercial License 1.0.0: free
+for noncommercial use with credit; commercial licenses via
+support@alphareasoning.fly. If you distribute a modified version,
 **rename it** and make clear it is an independent derivative, not the official
 project. Please retain attribution to the upstream project.
 
@@ -44,6 +51,7 @@ maintainers via [`SECURITY.md`](SECURITY.md) / the repository's contact channels
 
 ---
 
-*This policy may be updated. It does not grant any right in the Apache-2.0 code
-beyond that license, and does not restrict rights the license grants — it governs
+*This policy may be updated. It does not grant any right in the code beyond its
+licenses (PolyForm Noncommercial 1.0.0; Apache-2.0 for code up to tag
+`apache-2.0-final`; GPL-2.0 for `bpf/`), and does not restrict rights those licenses grant — it governs
 only the Marks. Not legal advice.*
